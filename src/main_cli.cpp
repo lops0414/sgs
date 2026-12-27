@@ -1851,6 +1851,91 @@ void testQilin() {
     check(containsId(snapshotDiscardIds(snap), horse), "坐骑进入弃牌堆");
 }
 
+void testWugu() {
+    section("6k2. 锦囊：五谷丰登（亮出等量牌，逐人选择获得）");
+    Pool pool;
+    const int wugu = pool.take(CardType::WuGuFengDeng);
+    const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+    ScenarioSetup setup;
+    setup.seats.push_back(makeSeat("guanyu", Role::Lord, 4, {wugu}));
+    setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}));
+    setup.deck = deck;
+    Engine engine(GameConfig{});
+    if (!engine.beginScenario(setup)) {
+        check(false, "场景可加载");
+        return;
+    }
+    int phase = 0;
+    bool pick0Ok = false;
+    bool pick1Ok = false;
+    int pick0Card = -1;
+    int pick1Card = -1;
+    int pickRequests = 0;
+    bool noCancel = true;
+    bool poolExact = true;
+    const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+        if (req.kind == RequestKind::PlayAction && req.player == 0) {
+            if (phase == 0) {
+                const ActionOption* opt = findPlayAction(req, CardType::WuGuFengDeng, "", wugu);
+                if (opt == nullptr) return false;
+                applyOption(*opt, resp);
+                ++phase;
+                return true;
+            }
+            resp.type = ResponseType::EndPlay;
+            return true;
+        }
+        if (req.kind == RequestKind::PlayAction) return false;
+        if (req.kind == RequestKind::ChooseCards && req.purpose == "wugu_pick") {
+            ++pickRequests;
+            const int expectCards = req.player == 0 ? 2 : 1;
+            if (req.title != "五谷丰登" || static_cast<int>(req.cards.size()) != expectCards || req.minCards != 1 || req.maxCards != 1) {
+                poolExact = false;
+            }
+            if (req.canCancel) noCancel = false;
+            resp.type = ResponseType::Choose;
+            if (req.player == 0) {
+                // 故意选牌堆亮出的第二张，验证引擎按 cardIds 精确取牌而不是默认第一张
+                pick0Card = req.cards.size() > 1 ? req.cards[1] : -1;
+                resp.cardIds = {pick0Card};
+                pick0Ok = pick0Card >= 0;
+            } else if (req.player == 1) {
+                pick1Card = req.cards.size() > 0 ? req.cards[0] : -1;
+                resp.cardIds = {pick1Card};
+                pick1Ok = pick1Card >= 0;
+            } else {
+                return false;
+            }
+            return true;
+        }
+        check(false, "五谷丰登测试未预期请求: kind=" + std::to_string(static_cast<int>(req.kind)) + " purpose=" +
+                         req.purpose);
+        return false;
+    });
+    check(dr.ok && dr.stopped, "流程正常停止");
+    check(pickRequests == 2 && pick0Ok && pick1Ok, "五谷丰登逐人发出 choose_cards 请求并可按 cardIds 选牌");
+    check(poolExact && noCancel, "五谷丰登请求按序携带剩余亮出牌候选（2→1）且不可取消");
+    check(pick0Card >= 0 && pick1Card >= 0 && pick0Card != pick1Card, "两名角色拿到不同的亮出牌");
+    const GameSnapshot snap = engine.snapshot();
+    check(containsId(snapshotHandIds(snap, 0), pick0Card), "seat0 获得其选择的第二张亮出牌");
+    check(containsId(snapshotHandIds(snap, 1), pick1Card), "seat1 获得剩余的亮出牌");
+    checkInt("亮出区已清空", static_cast<int>(snap.revealedCards.size()), 0);
+    const std::vector<RenderEvent> events = engine.drainEvents();
+    bool showOk = false;
+    bool gain0 = false;
+    bool gain1 = false;
+    for (const RenderEvent& ev : events) {
+        if (ev.type == RenderEventType::Info && ev.text.find("五谷丰登亮出了 2 张牌") != std::string::npos &&
+            ev.cardIds.size() == 2) {
+            showOk = true;
+        }
+        if (ev.type == RenderEventType::Gain && ev.player == 0 && ev.cardId == pick0Card) gain0 = true;
+        if (ev.type == RenderEventType::Gain && ev.player == 1 && ev.cardId == pick1Card) gain1 = true;
+    }
+    check(showOk, "五谷丰登亮出牌事件携带 2 张候选牌");
+    check(gain0 && gain1, "双方均获得所选亮出牌");
+}
+
 void testGuose() {
     section("6l. 转化技：国色（方块牌当乐不思蜀）");
     Pool pool;
@@ -2405,6 +2490,7 @@ int runAll() {
     testZhangba();
     testHanbing();
     testQilin();
+    testWugu();
     testGuose();
     testQixi();
     testQingguo();

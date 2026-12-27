@@ -53,13 +53,28 @@
 
             <div class="seats" id="seats"></div>
             <div class="float-layer" id="floatLayer"></div>
-            <div class="play-fly-layer" id="playFlyLayer" aria-hidden="true"></div>
 
-            <!-- 牌桌正中央 100% 留空：仅承载出牌飞入 / 停留 / 渐隐与展示牌行 -->
-            <div class="center-banner hidden" id="centerBanner"></div>
-            <div class="table-reveal" id="tableReveal">
-              <div class="revealed-row" id="revealedRow"></div>
-              <div class="table-cards-row" id="tableCardsRow"></div>
+            <!-- 牌桌中央：纯动画展示区（事件横幅 / 实体卡牌队列 / 展示牌行均居中悬浮，不占布局） -->
+            <div class="center-stage" id="centerStage">
+              <div class="center-banner hidden" id="centerBanner"></div>
+              <div class="play-queue" id="playQueue" aria-hidden="true"></div>
+              <div class="table-reveal" id="tableReveal">
+                <div class="revealed-row" id="revealedRow"></div>
+                <div class="table-cards-row" id="tableCardsRow"></div>
+              </div>
+            </div>
+
+            <!-- 牌桌中央实体卡牌选择浮层：五谷丰登选牌 / 区域选牌（顺手牵羊、过河拆桥、反馈）/ 观星排序 -->
+            <div class="card-picker hidden" id="cardPicker" role="dialog" aria-modal="false" aria-labelledby="pickerTitle">
+              <div class="picker-head">
+                <span class="picker-title" id="pickerTitle"></span>
+                <span class="picker-prompt" id="pickerPrompt"></span>
+              </div>
+              <div class="picker-cards" id="pickerCards"></div>
+              <div class="picker-foot">
+                <span class="picker-hint" id="pickerHint"></span>
+                <button class="btn primary" id="btnPickerConfirm" type="button">确认</button>
+              </div>
             </div>
 
             <div class="replay-bar hidden" id="replayBar">
@@ -81,13 +96,31 @@
         </main>
 
         <footer class="dock" id="dock">
-          <div class="prompt-bar" id="promptBar">
-            <div class="prompt-main">
-              <span class="prompt-title" id="promptTitle"></span>
-              <span class="prompt-text" id="promptText"></span>
+          <!-- 操作坞：绝对定位悬浮在底部控制区正上方（牌桌与手牌区交界处），完全脱离文档流，不挤压牌桌与手牌 -->
+          <div class="dock-overlay" id="dockOverlay">
+            <div class="prompt-bar hidden" id="promptBar">
+              <div class="prompt-main">
+                <span class="prompt-title" id="promptTitle"></span>
+                <span class="prompt-text" id="promptText"></span>
+              </div>
+              <div class="timer-track hidden" id="timerTrack">
+                <div class="timer-fill" id="timerFill"></div>
+              </div>
             </div>
-            <div class="timer-track hidden" id="timerTrack">
-              <div class="timer-fill" id="timerFill"></div>
+
+            <div class="context-bar hidden" id="contextBar">
+              <div class="context-actions" id="contextActions"></div>
+            </div>
+
+            <div class="action-zone" id="actionZone">
+              <div class="float-hint hidden" id="floatHint" role="status" aria-live="polite"></div>
+              <div class="action-slot">
+                <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
+                  <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
+                  <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
+                  <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -101,25 +134,14 @@
               </section>
             </div>
 
-            <!-- 中下：手牌区 + 浮动操作栏 + 阶段提示 -->
+            <!-- 中下：手牌区 -->
             <section class="hand-zone" id="handZone" aria-label="手牌">
-              <div class="context-bar hidden" id="contextBar">
-                <div class="context-actions" id="contextActions"></div>
-              </div>
-              <div class="action-zone" id="actionZone">
-                <div class="float-hint hidden" id="floatHint" role="status" aria-live="polite"></div>
-                <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
-                  <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
-                  <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
-                  <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
-                </div>
-              </div>
               <div class="hand-area">
                 <div class="hand" id="hand"></div>
               </div>
             </section>
 
-            <!-- 右下：本人角色框（立绘 + 身份/势力/血条/手牌数/范围 + 内嵌技能按钮） -->
+            <!-- 右下：本人角色框（立绘 + 身份/势力/血条 + 内嵌技能按钮 + 悬浮手牌角标） -->
             <section class="hero-self" id="selfHero" aria-label="我的角色">
               <div class="seat-card hero-card">
                 <img class="seat-art hero-art" id="selfArt" alt="" draggable="false">
@@ -130,11 +152,12 @@
                   <span class="seat-role" id="selfRole"></span>
                 </div>
                 <div class="seat-hp hero-hp" id="selfHp"></div>
-                <div class="seat-stats hero-stats" id="selfStats"></div>
                 <div class="self-skills">
                   <div class="skill-list" id="skillList"></div>
                 </div>
               </div>
+              <div class="hand-count hero-hand" id="selfHand" aria-live="off"></div>
+              <div class="seat-phase hero-phase hidden" id="selfPhase" role="status"></div>
               <div class="self-float-layer" id="selfFloatLayer" aria-hidden="true"></div>
               <span class="seat-flash" aria-hidden="true"></span>
               <span class="target-check" aria-hidden="true"></span>
@@ -249,6 +272,8 @@
       </div>
     </div>
 
+    <!-- 顶层特效动画层：摸牌 / 获得牌 / 弃牌等牌背与实体牌飞行，pointer-events: none，不参与布局 -->
+    <div class="fx-layer" id="fxLayer" aria-hidden="true"></div>
     <div class="toast-layer" id="toastLayer" aria-live="assertive"></div>
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
