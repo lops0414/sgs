@@ -86,7 +86,13 @@ int keepValue(const Ctx& c, const Card& card) {
         case CardType::Tao: return 10;
         case CardType::WuXieKeJi: return 8;
         case CardType::Shan: return hp <= 2 ? 9 : 6;
-        case CardType::Sha: return 5;
+        case CardType::Sha:
+        case CardType::HuoSha:
+        case CardType::LeiSha: return 5;
+        case CardType::Jiu: return 5;
+        case CardType::TieSuo: return 4;
+        case CardType::HuoGong: return 5;
+        case CardType::BingLiang: return 4;
         case CardType::WuZhongShengYou: return 7;
         case CardType::WuGuFengDeng: return 6;
         case CardType::GuoHeChaiQiao:
@@ -115,7 +121,13 @@ int pickValue(const Card& card, const PlayerView* me) {
         case CardType::WuXieKeJi: return 85;
         case CardType::WuZhongShengYou: return 80;
         case CardType::Shan: return me && me->hp <= 2 ? 78 : 62;
-        case CardType::Sha: return 60;
+        case CardType::Sha:
+        case CardType::HuoSha:
+        case CardType::LeiSha: return 60;
+        case CardType::Jiu: return 44;
+        case CardType::TieSuo: return 36;
+        case CardType::HuoGong: return 55;
+        case CardType::BingLiang: return 46;
         case CardType::WuGuFengDeng: return 62;
         case CardType::GuoHeChaiQiao:
         case CardType::ShunShouQianYang: return 62;
@@ -137,7 +149,7 @@ int countShaPotential(const Ctx&, const PlayerView& p) {
     const bool wusheng = hasSkill(p, "wusheng");
     const bool longdan = hasSkill(p, "longdan");
     for (const Card& card : p.hand) {
-        if (card.type == CardType::Sha) ++n;
+        if (isShaType(card.type)) ++n;
         else if (wusheng && isRed(card.suit) && card.type != CardType::Tao) ++n;
         else if (longdan && card.type == CardType::Shan) ++n;
     }
@@ -150,7 +162,7 @@ int countShanPotential(const Ctx&, const PlayerView& p) {
     const bool longdan = hasSkill(p, "longdan");
     for (const Card& card : p.hand) {
         if (card.type == CardType::Shan) ++n;
-        else if (longdan && card.type == CardType::Sha) ++n;
+        else if (longdan && isShaType(card.type)) ++n;
         else if (qingguo && isBlack(card.suit)) ++n;
     }
     if (n == 0) {
@@ -208,7 +220,7 @@ int duelTargetScore(const Ctx& c, int targetSeat) {
 }
 
 bool canUseAsSingleSha(const PlayerView& p, const Card& card) {
-    if (card.type == CardType::Sha) return true;
+    if (isShaType(card.type)) return true;
     if (hasSkill(p, "wusheng") && isRed(card.suit)) return true;
     if (hasSkill(p, "longdan") && card.type == CardType::Shan) return true;
     return false;
@@ -254,6 +266,8 @@ int equipmentScore(const Ctx& c, CardType type) {
                 case CardType::FangTianHuaJi: return 6;
                 case CardType::QiLinGong: return 6;
                 case CardType::HanBingJian: return 6;
+                case CardType::GuDingDao: return 7;
+                case CardType::ZhuQueFan: return 7;
                 default: return 1;
             }
         };
@@ -306,7 +320,9 @@ int scorePlayAction(const Ctx& c, const ActionOption& opt) {
     auto view = [&](int seat) { return c.player(seat); };
 
     switch (type) {
-        case CardType::Sha: {
+        case CardType::Sha:
+        case CardType::HuoSha:
+        case CardType::LeiSha: {
             if (opt.targetIds.empty()) return -100;
             int total = 0;
             for (int t : opt.targetIds) total += shaTargetScore(c, t, 1);

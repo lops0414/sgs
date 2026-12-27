@@ -14,7 +14,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261227-hud2';
+const ASSET_VERSION = '20261228-military2a';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -110,6 +110,7 @@ const state = {
     players: 5,
     seed: 20261227,
     hero: '',
+    deckMode: 'military',
     timerLimited: false,
     timerSeconds: 30,
     aiDelay: 400,
@@ -270,6 +271,7 @@ function loadSettings() {
   state.settings.players = Math.max(2, Math.min(8, Number(state.settings.players) || 5));
   state.settings.seed = Number(state.settings.seed) >>> 0;
   state.settings.hero = typeof state.settings.hero === 'string' ? state.settings.hero : '';
+  state.settings.deckMode = ['military', 'standard'].includes(state.settings.deckMode) ? state.settings.deckMode : 'military';
   state.settings.timerSeconds = Math.max(5, Math.min(300, Number(state.settings.timerSeconds) || 30));
   state.settings.timerLimited = Boolean(state.settings.timerLimited);
   state.settings.aiDelay = Math.max(0, Math.min(1500, Number(state.settings.aiDelay) || 0));
@@ -322,6 +324,7 @@ function syncFormFromSettings() {
   $('setPlayers').value = String(s.players);
   $('setSeed').value = String(s.seed);
   $('setHero').value = s.hero || '';
+  if ($('setDeckMode')) $('setDeckMode').value = s.deckMode === 'standard' ? 'standard' : 'military';
   $('setTimerLimited').checked = Boolean(s.timerLimited);
   $('setTimerSeconds').value = String(s.timerSeconds);
   $('setAiDelay').value = String(s.aiDelay);
@@ -336,6 +339,7 @@ function readFormToSettings() {
   const seedRaw = Math.floor(Number($('setSeed').value));
   s.seed = Number.isFinite(seedRaw) && seedRaw >= 0 ? seedRaw >>> 0 : 20261227;
   s.hero = $('setHero').value || '';
+  s.deckMode = $('setDeckMode') && $('setDeckMode').value === 'standard' ? 'standard' : 'military';
   s.timerLimited = Boolean($('setTimerLimited').checked);
   s.timerSeconds = Math.max(5, Math.min(300, Math.floor(Number($('setTimerSeconds').value)) || 30));
   s.aiDelay = Math.max(0, Math.min(1500, Math.floor(Number($('setAiDelay').value)) || 0));
@@ -473,6 +477,7 @@ function bindUi() {
   $('btnCancel').addEventListener('click', onCancel);
   $('btnConfirm').addEventListener('click', onConfirm);
   $('btnEndPlay').addEventListener('click', onEndPlay);
+  if ($('btnRecast')) $('btnRecast').addEventListener('click', onRecast);
   const pickerConfirm = $('btnPickerConfirm');
   if (pickerConfirm) pickerConfirm.addEventListener('click', onPickerConfirm);
   window.addEventListener('resize', () => {
@@ -564,6 +569,7 @@ function startNewGame() {
     players: Number(s.players) || 5,
     humanSeats: 1,
     humanHero: s.hero || '',
+    deckMode: s.deckMode === 'standard' ? 'standard' : 'military',
     timerMode: s.timerLimited ? 'limited' : 'unlimited',
     turnTimeMs: Math.max(5, Number(s.timerSeconds) || 30) * 1000,
   };
@@ -588,6 +594,37 @@ function startNewGame() {
   resetReplayMeta();
   ingestEvents();
   refresh();
+}
+
+// 自动化验收专用：通过 WASM 场景接口直接载入确定性牌局并刷新真实 UI（仅 ?laneDebug=1 暴露）。
+function loadScenarioForAutomation(scenarioJson) {
+  if (!state.bridge) return { ok: false, error: '尚未初始化桥接模块' };
+  stopAllTimers();
+  state.replay.active = false;
+  state.replay.paused = false;
+  state.replay.cursor = 0;
+  state.replay.total = 0;
+  $('replayBar').classList.add('hidden');
+  closeModal('gameOverModal');
+  const res = parseBridge(state.bridge.initScenarioJson(JSON.stringify(scenarioJson)));
+  if (!res || !res.ok) return res || { ok: false, error: '场景加载失败' };
+  state.finishedShown = false;
+  state.eventQueue = [];
+  state.lastEventAt = 0;
+  state.snapshot = null;
+  state.pending = null;
+  state.selectedCards = [];
+  state.selectedTargets = [];
+  state.arrangeTop = [];
+  state.arrangeBottom = [];
+  state.armedSkill = null;
+  state.guesses = {};
+  clearFlyLayer();
+  clearFeed();
+  resetReplayMeta();
+  ingestEvents();
+  refresh();
+  return res;
 }
 
 function resetReplayMeta() {
@@ -1326,6 +1363,7 @@ function eventCardInfo(ev) {
     categoryName: meta ? meta.categoryName : (base ? base.categoryName : ''),
     label: base ? base.label : typeName,
     desc: base ? base.desc : '',
+    nature: (meta && meta.nature) || (base && base.nature) || (typeName === '火杀' ? 'fire' : typeName === '雷杀' ? 'thunder' : 'normal'),
   };
 }
 
@@ -1355,6 +1393,7 @@ function makeEntityCardEl(card, opts) {
   const el = document.createElement('div');
   el.className = `sgs-card card played-card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}${o.kind === 'discard' ? ' discard-card' : ''}`;
   if (CATEGORY_KEYS[card.category]) el.dataset.category = CATEGORY_KEYS[card.category];
+  if (card.nature) el.dataset.nature = card.nature;
   el.title = card.label || card.typeName || '';
   el.innerHTML = cardFaceHtml(card, { typeHint: o.typeHint, badge: o.badge });
   const art = el.querySelector('.card-art');
@@ -2069,6 +2108,8 @@ function seatHtml(p, snap, humanSeat) {
     ${phaseChipHtml(p, snap)}
     ${judges ? `<div class="seat-judge-badges">${judges}</div>` : ''}
     <div class="seat-badges">${flags.join('')}</div>
+    ${p.alive && p.chained ? '<span class="state-badge state-chain" title="横置：受到属性伤害时将触发连环传导">横置</span>' : ''}
+    ${p.alive && p.drunk ? '<span class="state-badge state-drunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
     <span class="seat-flash" aria-hidden="true"></span>
     <span class="target-check" aria-hidden="true"></span>`;
 }
@@ -2551,6 +2592,8 @@ function createSeatEl(p, snap, humanSeat) {
   if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current', 'is-active-turn');
   if (!p.alive) el.classList.add('dead');
   if (p.alive && p.hp <= 1) el.classList.add('low-hp');
+  if (p.alive && p.chained) el.classList.add('chained');
+  if (p.alive && p.drunk) el.classList.add('drunk');
   const artUrl = generalArtUrl(p.generalId);
   if (!artUrl) el.classList.add('no-art');
   el.innerHTML = seatHtml(p, snap, humanSeat);
@@ -2763,7 +2806,9 @@ function renderSelfHero() {
   if (!p) {
     host.classList.add('empty', 'no-art');
     host.removeAttribute('data-seat');
-    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn');
+    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn', 'chained', 'drunk');
+    if ($('selfChain')) $('selfChain').classList.add('hidden');
+    if ($('selfDrunk')) $('selfDrunk').classList.add('hidden');
     if (art) art.removeAttribute('src');
     $('selfKingdom').className = 'kingdom';
     $('selfKingdom').textContent = '';
@@ -2789,6 +2834,10 @@ function renderSelfHero() {
   host.classList.toggle('is-active-turn', isActiveTurn);
   host.classList.toggle('dead', !p.alive);
   host.classList.toggle('low-hp', Boolean(p.alive && p.hp <= 1));
+  host.classList.toggle('chained', Boolean(p.alive && p.chained));
+  host.classList.toggle('drunk', Boolean(p.alive && p.drunk));
+  if ($('selfChain')) $('selfChain').classList.toggle('hidden', !(p.alive && p.chained));
+  if ($('selfDrunk')) $('selfDrunk').classList.toggle('hidden', !(p.alive && p.drunk));
   host.classList.remove('human');
   host.title = `${p.generalName || ''} · ${p.title || ''}`;
 
@@ -3056,6 +3105,7 @@ function makeCardEl(card, opts) {
   btn.className = `sgs-card card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
   btn.dataset.id = String(card.id);
   if (CATEGORY_KEYS[card.category]) btn.dataset.category = CATEGORY_KEYS[card.category];
+  if (card.nature) btn.dataset.nature = card.nature;
   if (opts && opts.selected) btn.classList.add('selected');
   if (opts && opts.playable) btn.classList.add('playable');
   if (opts && opts.readonly) btn.classList.add('readonly');
@@ -3418,6 +3468,7 @@ function syncSelectionUi() {
 
 function updateActionFloat(opts) {
   const confirmBtn = $('btnConfirm');
+  const recastBtn = $('btnRecast');
   const cancelBtn = $('btnCancel');
   const endBtn = $('btnEndPlay');
   const hintEl = $('floatHint');
@@ -3425,12 +3476,17 @@ function updateActionFloat(opts) {
   confirmBtn.classList.toggle('hidden', !opts.confirmShow);
   confirmBtn.disabled = !opts.confirmEnabled;
   confirmBtn.classList.toggle('ready', Boolean(opts.confirmShow && opts.confirmEnabled));
+  if (recastBtn) {
+    recastBtn.classList.toggle('hidden', !opts.recastShow);
+    recastBtn.disabled = !opts.recastEnabled;
+    recastBtn.classList.toggle('ready', Boolean(opts.recastShow && opts.recastEnabled));
+  }
   cancelBtn.classList.toggle('hidden', !opts.cancelShow);
   cancelBtn.disabled = !opts.cancelEnabled;
   endBtn.classList.toggle('hidden', !opts.endShow);
   endBtn.disabled = opts.endEnabled === false;
   endBtn.classList.toggle('pulse', Boolean(opts.endPulse));
-  bar.classList.toggle('hidden', !(opts.confirmShow || opts.cancelShow || opts.endShow));
+  bar.classList.toggle('hidden', !(opts.confirmShow || opts.cancelShow || opts.endShow || opts.recastShow));
   if (opts.hint) {
     hintEl.textContent = opts.hint;
     hintEl.classList.remove('hidden');
@@ -4077,6 +4133,9 @@ function renderActions() {
       let ready = false;
       let confirmEnabled = false;
       const cancelEnabled = hasSelection();
+      const recastIds = Array.isArray(pend.recastable) ? pend.recastable : [];
+      const canRecast =
+        !state.armedSkill && state.selectedCards.length === 1 && recastIds.includes(state.selectedCards[0]);
 
       if (state.armedSkill) {
         const sk = state.armedSkill;
@@ -4128,10 +4187,17 @@ function renderActions() {
           confirmEnabled = true;
         }
       }
+      if (canRecast) {
+        hint = confirmEnabled
+          ? '点击【确认】使用【铁索连环】，或直接点击【重铸】将其置入弃牌堆并摸一张牌'
+          : '选择 1~2 名角色后点击【确认】使用【铁索连环】；或直接点击【重铸】置入弃牌堆并摸一张牌（不视为使用锦囊）';
+      }
       updateActionFloat({
         confirmShow: true,
         confirmEnabled,
         ready,
+        recastShow: canRecast,
+        recastEnabled: canRecast,
         cancelShow: true,
         cancelEnabled,
         endShow: pend.canEndPlay !== false,
@@ -4223,7 +4289,12 @@ function renderActions() {
           confirmShow: false,
           cancelShow: Boolean(pend.canCancel),
           cancelEnabled: Boolean(pend.canCancel),
-          hint: '点击一张牌直接选择',
+          hint:
+            pend.purpose === 'huogong_show'
+              ? '火攻：请点击一张手牌展示给使用者'
+              : pend.purpose === 'huogong_discard'
+                ? '火攻：点击高亮的同花色手牌弃置并造成1点火焰伤害，或点【取消】放弃'
+                : '点击一张牌直接选择',
         });
       } else {
         const ok = n >= minC && n <= maxC;
@@ -4753,6 +4824,17 @@ function onCancel() {
   if (hasSelection()) clearSelection();
 }
 
+function onRecast() {
+  const pend = state.pending;
+  if (!pend || !isHumanPending()) return;
+  if (pend.kind !== 'play_action' || state.armedSkill) return;
+  const recastable = Array.isArray(pend.recastable) ? pend.recastable : [];
+  if (state.selectedCards.length !== 1) return;
+  const cardId = state.selectedCards[0];
+  if (!recastable.includes(cardId)) return;
+  advance({ type: 'recast', cardIds: [cardId] });
+}
+
 function onEndPlay() {
   const pend = state.pending;
   if (!pend || !isHumanPending()) return;
@@ -4965,5 +5047,5 @@ boot().catch((err) => {
 
 // 自动化验收钩子：仅在 URL 带 ?laneDebug=1 时暴露轨道内部接口（正常页面不生效）
 if (new URLSearchParams(location.search).has('laneDebug')) {
-  window.__sgsLane = { enqueueEntityCard, layoutLane, startLaneFade, spawnTargetLines, drawTargetLine, clearTargetLines, hpStateClass, renderSeats, renderSelfHero, renderStatus, setHudActorText, state };
+  window.__sgsLane = { enqueueEntityCard, layoutLane, startLaneFade, spawnTargetLines, drawTargetLine, clearTargetLines, hpStateClass, renderSeats, renderSelfHero, renderStatus, setHudActorText, state, loadScenario: loadScenarioForAutomation };
 }

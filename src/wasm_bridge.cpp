@@ -88,6 +88,10 @@ Value cardJson(const Card& c) {
     o.set("label", label);
     o.set("desc", sgs::cardDescription(c.type));
     o.set("faceDown", c.faceDown);
+    const sgs::DamageNature nature = isShaType(c.type) ? sgs::shaNature(c.type) : sgs::DamageNature::Normal;
+    o.set("nature", sgs::damageNatureKey(nature));
+    o.set("natureName", sgs::damageNatureName(nature));
+    o.set("isSha", isShaType(c.type));
     return o;
 }
 
@@ -161,6 +165,7 @@ Value snapshotJsonValue(const Engine& engine) {
         po.set("handCount", p.handCount);
         po.set("alive", p.alive);
         po.set("chained", p.chained);
+        po.set("drunk", p.drunk);
         po.set("isCurrent", p.isCurrent);
         po.set("isLord", p.isLord);
         po.set("attackRange", p.attackRange);
@@ -288,6 +293,7 @@ Value requestJsonValue(const Engine& engine, const ActionRequest& req) {
     o.set("actions", optionArrayJson(engine, req.actions));
     o.set("skills", optionArrayJson(engine, req.skills));
     o.set("methods", optionArrayJson(engine, req.methods));
+    o.set("recastable", intArray(req.recastable));
     return o;
 }
 
@@ -339,7 +345,7 @@ bool parseResponseJson(const std::string& text, const ActionRequest* pending, Ac
         }
     } else if (typeVal->isNumber()) {
         const int raw = typeVal->asInt32();
-        if (raw < 0 || raw > static_cast<int>(ResponseType::EndPlay)) {
+        if (raw < 0 || raw > static_cast<int>(ResponseType::Recast)) {
             error = "response type out of range";
             return false;
         }
@@ -400,6 +406,13 @@ public:
             if (const Value* v = root.find("players")) cfg.playerCount = v->asInt32(cfg.playerCount);
             if (const Value* v = root.find("humanSeats")) cfg.humanSeats = v->asInt32(cfg.humanSeats);
             if (const Value* v = root.find("humanHero")) cfg.humanHero = v->asString();
+            if (const Value* v = root.find("deckMode")) {
+                if (v->isString()) {
+                    cfg.deckMode = sgs::deckModeFromKey(v->asString());
+                } else {
+                    cfg.deckMode = v->asInt32(1) == 0 ? sgs::DeckMode::Standard : sgs::DeckMode::Military;
+                }
+            }
             if (const Value* v = root.find("timerMode")) {
                 if (v->isString()) {
                     cfg.timerMode = v->asString() == "limited" ? TurnTimerMode::Limited : TurnTimerMode::Unlimited;
@@ -418,6 +431,45 @@ public:
         if (!engine_->start()) {
             engine_.reset();
             return errorJson("对局启动失败").dump();
+        }
+        return okJson().dump();
+    }
+
+    // 自动化 / 解谜场景：直接按牌表 id 布置手牌、装备、判定区、横置状态与牌堆顺序。
+    // 供浏览器验收脚本在真实 UI 中确定性复现军争场景（正常开局仍走 initGame）。
+    std::string initScenarioJson(const std::string& scenarioJson) {
+        Value root;
+        std::string error;
+        if (!sgs::json::parse(scenarioJson, root, error)) return errorJson("场景解析失败：" + error).dump();
+        if (!root.isObject()) return errorJson("场景必须是 JSON 对象").dump();
+        sgs::ScenarioSetup setup;
+        const Value* seats = root.find("seats");
+        if (seats == nullptr || !seats->isArray() || seats->asArray().empty()) return errorJson("场景缺少 seats").dump();
+        for (const Value& so : seats->asArray()) {
+            if (!so.isObject()) return errorJson("seat 必须是对象").dump();
+            sgs::ScenarioSeat seat;
+            seat.generalId = so["generalId"].asString();
+            seat.role = static_cast<sgs::Role>(so["role"].asInt32(2));
+            seat.hp = so["hp"].asInt32(-1);
+            if (!readIntArray(so, "hand", seat.hand) || !readIntArray(so, "equips", seat.equips) ||
+                !readIntArray(so, "judge", seat.judge)) {
+                return errorJson("场景牌编号必须为整数数组").dump();
+            }
+            seat.chained = so["chained"].asBool(false);
+            setup.seats.push_back(std::move(seat));
+        }
+        if (!readIntArray(root, "deck", setup.deck)) return errorJson("场景 deck 必须为整数数组").dump();
+        setup.firstSeat = root["firstSeat"].asInt32(0);
+        replayMode_ = false;
+        replay_.reset();
+        replayData_ = ReplayData{};
+        sgs::GameConfig cfg;
+        cfg.deckMode = sgs::DeckMode::Military;
+        engine_ = std::make_unique<Engine>(cfg);
+        if (!engine_->beginScenario(setup)) {
+            const std::string msg = engine_->lastError().empty() ? "场景布置不合法" : engine_->lastError();
+            engine_.reset();
+            return errorJson(msg).dump();
         }
         return okJson().dump();
     }
@@ -553,7 +605,7 @@ public:
         for (int n = 2; n <= 8; ++n) playerCounts.push(n);
         root.set("playerCounts", std::move(playerCounts));
         Value cards = Value::array();
-        for (const Card& c : sgs::buildStandardDeck()) cards.push(cardJson(c));
+        for (const Card& c : sgs::buildGameDeck(sgs::DeckMode::Military)) cards.push(cardJson(c));
         root.set("cards", std::move(cards));
         return root.dump();
     }
@@ -587,6 +639,7 @@ EMSCRIPTEN_BINDINGS(sgs_bridge) {
     emscripten::class_<SgsBridge>("SgsBridge")
         .constructor<>()
         .function("initGame", &SgsBridge::initGame)
+        .function("initScenarioJson", &SgsBridge::initScenarioJson)
         .function("snapshotJson", &SgsBridge::snapshotJson)
         .function("pendingJson", &SgsBridge::pendingJson)
         .function("drainEventsJson", &SgsBridge::drainEventsJson)

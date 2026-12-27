@@ -23,6 +23,8 @@ struct DamageInfo {
     int rank = 0;
     std::vector<int> physical;
     DamageNature nature = DamageNature::Normal;
+    bool isChainDamage = false;  // 连环传导伤害：视为连环伤害，不再继续触发连环
+    bool ignoreArmor = false;    // 【青釭剑】/【陷阵】等：本次伤害无视目标防具
 };
 
 struct CardUse {
@@ -33,6 +35,7 @@ struct CardUse {
     std::vector<int> physical;
     std::vector<int> targets;
     std::string skillId;
+    int bonusDamage = 0;  // 【酒】等令此牌伤害值基数增加的数值
 };
 
 struct JudgeResult {
@@ -59,6 +62,7 @@ struct ScenarioSeat {
     std::vector<int> hand;
     std::vector<int> equips;
     std::vector<int> judge;
+    bool chained = false;  // optional: start in chained (横置) state for puzzle/selftest scenarios
 };
 
 struct ScenarioSetup {
@@ -75,8 +79,9 @@ struct PlayerState {
     int hp = 0;
     int maxHp = 0;
     bool alive = true;
-    bool chained = false;  // reserved for ties (expansion)
+    bool chained = false;  // 横置 / 连环状态
     bool luoyi = false;    // Xu Chu's Luoyi damage bonus until next turn
+    bool drunk = false;    // 本回合内下一张【杀】伤害基数+1（酒）
     std::vector<int> hand;
     std::vector<int> equips;
     std::vector<int> judge;
@@ -187,7 +192,8 @@ public:
                                       const std::string& purpose, bool allowEquip, bool canCancel,
                                       int excludedEquipCard = -1);
     Task<void> loseHp(int seat, int amount);
-    Task<void> dealDamage(int target, int amount, const DamageInfo& info);
+    // 返回本次伤害实际扣减的体力值（最终伤害值）；被防止/中止时返回 0。
+    Task<int> dealDamage(int target, int amount, const DamageInfo& info);
     Task<JudgeResult> judge(int owner, const std::string& reason);
     Task<JudgeResult> judgeInternal(int owner, const std::string& reason, bool autoDiscard);
     Task<bool> askWuxie(const CardUse& use, int target);
@@ -230,7 +236,7 @@ private:
     void addToDiscardFromZone(int cardId);
     void loseEquip(int seat, int cardId);
     void afterHandLoss(int seat);
-    void afterEquipLoss(int seat);
+    void afterEquipLoss(int seat, int lostCardId = -1);
     void moveHandCardsOut(int seat, const std::vector<int>& cardIds, Zone destZone, int destOwner);
     // Moves a mix of hand and equipment cards owned by `seat` into destZone
     // (Table / Discard), running the leave-hand / leave-equip bookkeeping.

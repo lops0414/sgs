@@ -543,13 +543,14 @@ bool sameIdSet(const std::vector<int>& a, const std::vector<int>& b) {
     return sortedIds(a) == sortedIds(b);
 }
 
-// Pool hands out distinct card ids from buildStandardDeck(); each test owns
+// Pool hands out distinct card ids from buildGameDeck(mode); each test owns
 // its own pool so no card can accidentally appear twice in one scenario.
+// 默认标准 108 牌（原有回归兼容）；军争测试传入 DeckMode::Military 使用完整 160 牌。
 struct Pool {
     std::vector<Card> cards;
     std::vector<bool> used;
 
-    Pool() : cards(buildStandardDeck()), used(cards.size(), false) {}
+    explicit Pool(DeckMode mode = DeckMode::Standard) : cards(buildGameDeck(mode)), used(cards.size(), false) {}
 
     int takeIf(const std::function<bool(const Card&)>& pred) {
         for (std::size_t i = 0; i < cards.size(); ++i) {
@@ -678,6 +679,19 @@ const ActionOption* findPlayAction(const ActionRequest& req, CardType type, cons
         }
         if (skillId.empty() && opt.cardType != static_cast<int>(type)) continue;
         if (cardId >= 0 && (opt.cardIds.size() != 1 || opt.cardIds[0] != cardId)) continue;
+        return &opt;
+    }
+    return nullptr;
+}
+
+const ActionOption* findPlayActionTargets(const ActionRequest& req, CardType type, const std::string& skillId,
+                                          int cardId, const std::vector<int>& targets) {
+    for (const ActionOption& opt : req.actions) {
+        if (opt.type != ResponseType::PlayCard) continue;
+        if (opt.skillId != skillId) continue;
+        if (opt.cardType != static_cast<int>(type)) continue;
+        if (opt.cardIds != std::vector<int>{cardId}) continue;
+        if (opt.targetIds != targets) continue;
         return &opt;
     }
     return nullptr;
@@ -3115,16 +3129,17 @@ void testDyingRescueOrder() {
 
 
 void testLordRewards() {
-    section("4y. 死亡奖惩：主公杀忠臣弃置所有牌，击杀反贼摸三张牌");
+    section("4y. 死亡奖惩：主公杀忠臣弃置所有手牌与装备牌（判定区延时锦囊保留），击杀反贼摸三张牌");
     auto runCase = [](bool victimIsRebel) {
         const std::string label = victimIsRebel ? "击杀反贼" : "主公杀忠臣";
         Pool pool;
         const int sha = pool.take(CardType::Sha);
         const int filler = pool.take(CardType::Shan);
         const int armor = pool.take(CardType::BaGuaZhen);
+        const int lightning = pool.take(CardType::ShanDian);
         const std::vector<int> deck = pool.takeMany(CardType::Shan, 8);
         ScenarioSetup setup;
-        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {sha, filler}, {armor}));
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {sha, filler, lightning}, {armor}));
         setup.seats.push_back(makeSeat("zhangfei", victimIsRebel ? Role::Rebel : Role::Loyalist, 1, {}));
         setup.seats.push_back(makeSeat("lvmeng", Role::Rebel, 4, {}));
         setup.seats.push_back(makeSeat("ganning", Role::Renegade, 4, {}));
@@ -3136,9 +3151,19 @@ void testLordRewards() {
         }
         int phase = 0;
         bool unexpected = false;
+        bool lightningPlaced = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 0) {
                 if (phase == 0) {
+                    // 先对自身使用【闪电】置入判定区，用于验证主公杀忠臣时判定区延时锦囊严禁被弃置。
+                    const ActionOption* opt = findPlayAction(req, CardType::ShanDian, "", lightning);
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    ++phase;
+                    return true;
+                }
+                if (phase == 1) {
+                    lightningPlaced = sameIdSet(snapshotJudgeIds(engine.snapshot(), 0), {lightning});
                     const ActionOption* opt = findPlayAction(req, CardType::Sha, "", sha);
                     if (opt == nullptr) return false;
                     applyOption(*opt, resp);
@@ -3152,24 +3177,30 @@ void testLordRewards() {
             return false;
         });
         check(dr.ok && dr.stopped && !unexpected, label + "：结算完成并回到出牌阶段");
+        check(lightningPlaced, label + "：出牌阶段已将【闪电】置入主公判定区");
         const std::vector<RenderEvent> events = engine.drainEvents();
         const GameSnapshot snap = engine.snapshot();
         check(!snap.players[1].alive, label + "：seat1 已阵亡");
         check(!snap.finished, label + "：仍有反贼存活，对局未结束（奖励可正常执行）");
+        check(sameIdSet(snapshotJudgeIds(snap, 0), {lightning}), label + "：主公判定区的延时锦囊【闪电】完整保留");
         if (victimIsRebel) {
             check(hasTextContaining(events, "摸三张牌"), label + "：触发击杀反贼摸三张牌");
             check(sameIdSet(snapshotHandIds(snap, 0), {filler, deck[0], deck[1], deck[2], deck[3], deck[4]}),
                   label + "：主公手牌 = 原手牌 + 摸牌阶段 2 张 + 奖励 3 张");
             check(sameIdSet(snapshotEquipIds(snap, 0), {armor}), label + "：主公装备不受影响");
-            check(containsId(snapshotDiscardIds(snap), sha), label + "：使用的杀进入弃牌堆");
+            const std::vector<int> disc = snapshotDiscardIds(snap);
+            check(containsId(disc, sha), label + "：使用的杀进入弃牌堆");
+            check(!containsId(disc, lightning), label + "：击杀反贼不涉及判定区，闪电仍保留而非进入弃牌堆");
         } else {
             check(hasTextContaining(events, "误杀忠臣"), label + "：触发主公误杀忠臣惩罚");
             check(snapshotHandIds(snap, 0).empty(), label + "：主公弃置所有手牌");
             check(snapshotEquipIds(snap, 0).empty(), label + "：主公弃置所有装备牌");
+            check(sameIdSet(snapshotJudgeIds(snap, 0), {lightning}), label + "：惩罚不弃置判定区，【闪电】完整保留");
             const std::vector<int> disc = snapshotDiscardIds(snap);
             check(containsId(disc, filler) && containsId(disc, deck[0]) && containsId(disc, deck[1]) &&
                       containsId(disc, armor) && containsId(disc, sha),
                   label + "：被弃置的手牌、装备与杀均进入弃牌堆");
+            check(!containsId(disc, lightning), label + "：惩罚未将判定区【闪电】弃置（不在弃牌堆）");
         }
     };
     runCase(true);
@@ -3600,6 +3631,949 @@ void testLiuliKongcheng() {
 }
 
 
+void testMilitaryDeck() {
+    section("8a. 军争篇 EX 52 牌牌库（160 牌 / 标准 108 切换与精确花色点数）");
+    const std::vector<Card> standard = buildStandardDeck();
+    const std::vector<Card> full = buildGameDeck(DeckMode::Military);
+    const std::vector<Card> stdOnly = buildGameDeck(DeckMode::Standard);
+    const std::vector<Card> extra = buildMilitaryExpansion();
+    checkInt("军争完整牌库总张数 = 160", static_cast<int>(full.size()), 160);
+    checkInt("标准模式牌库总张数 = 108", static_cast<int>(stdOnly.size()), 108);
+    checkInt("EX 军争扩展张数 = 52", static_cast<int>(extra.size()), 52);
+    bool prefixOk = stdOnly.size() == standard.size();
+    for (std::size_t i = 0; i < standard.size() && i < stdOnly.size(); ++i) {
+        if (stdOnly[i].id != standard[i].id || stdOnly[i].type != standard[i].type || stdOnly[i].suit != standard[i].suit ||
+            stdOnly[i].rank != standard[i].rank) prefixOk = false;
+    }
+    check(prefixOk, "标准 108 牌模式与 buildStandardDeck 完全一致（回归兼容）");
+    bool fullPrefix = full.size() == 160;
+    for (std::size_t i = 0; i < stdOnly.size() && i < full.size(); ++i) {
+        if (full[i].type != stdOnly[i].type || full[i].suit != stdOnly[i].suit || full[i].rank != stdOnly[i].rank) fullPrefix = false;
+    }
+    for (std::size_t i = 0; i < full.size(); ++i) if (full[i].id != static_cast<int>(i)) fullPrefix = false;
+    check(fullPrefix, "军争 160 牌 = 标准 108 牌（id 0..107 不变）+ EX 52 牌（id 108..159 连续）");
+    auto codesOf = [&extra](CardType t) {
+        std::vector<int> v;
+        for (const Card& c : extra) {
+            if (c.type == t) v.push_back(static_cast<int>(c.suit) * 16 + static_cast<int>(c.rank));
+        }
+        return v;
+    };
+    auto countType = [&extra](CardType t) {
+        int n = 0;
+        for (const Card& c : extra) if (c.type == t) ++n;
+        return n;
+    };
+    // 编码：S=r, H=16+r, C=32+r, D=48+r
+    checkInt("EX 火杀 = 5", countType(CardType::HuoSha), 5);
+    check(sameIdSet(codesOf(CardType::HuoSha), {20, 23, 26, 52, 53}), "火杀精确花色点数：♥4/7/10、♦4/5");
+    checkInt("EX 雷杀 = 9", countType(CardType::LeiSha), 9);
+    check(sameIdSet(codesOf(CardType::LeiSha), {4, 5, 6, 7, 8, 37, 38, 39, 40}), "雷杀精确花色点数：♠4-8、♣5-8");
+    checkInt("EX 闪 = 9", countType(CardType::Shan), 9);
+    check(sameIdSet(codesOf(CardType::Shan), {24, 25, 27, 28, 54, 55, 56, 58, 59}), "EX 闪精确花色点数：♥8/9/J/Q、♦6/7/8/10/J");
+    checkInt("EX 桃 = 4", countType(CardType::Tao), 4);
+    check(sameIdSet(codesOf(CardType::Tao), {21, 22, 50, 51}), "EX 桃精确花色点数：♥5/6、♦2/3");
+    checkInt("EX 酒 = 5", countType(CardType::Jiu), 5);
+    check(sameIdSet(codesOf(CardType::Jiu), {3, 9, 35, 41, 57}), "酒精确花色点数：♠3/9、♣3/9、♦9");
+    checkInt("EX 铁索连环 = 6", countType(CardType::TieSuo), 6);
+    check(sameIdSet(codesOf(CardType::TieSuo), {11, 12, 42, 43, 44, 45}), "铁索连环精确花色点数：♠J/Q、♣10/J/Q/K");
+    checkInt("EX 火攻 = 3", countType(CardType::HuoGong), 3);
+    check(sameIdSet(codesOf(CardType::HuoGong), {18, 19, 60}), "火攻精确花色点数：♥2/3、♦Q");
+    checkInt("EX 兵粮寸断 = 2", countType(CardType::BingLiang), 2);
+    check(sameIdSet(codesOf(CardType::BingLiang), {10, 36}), "兵粮寸断精确花色点数：♠10、♣4");
+    checkInt("EX 无懈可击 = 3", countType(CardType::WuXieKeJi), 3);
+    check(sameIdSet(codesOf(CardType::WuXieKeJi), {13, 17, 29}), "EX 无懈可击精确花色点数：♠K、♥A/K");
+    check(sameIdSet(codesOf(CardType::GuDingDao), {1}) && cardCategory(CardType::GuDingDao) == CardCategory::Weapon && weaponRange(CardType::GuDingDao) == 2, "古锭刀：♠A、武器、攻击范围2");
+    check(sameIdSet(codesOf(CardType::ZhuQueFan), {49}) && cardCategory(CardType::ZhuQueFan) == CardCategory::Weapon && weaponRange(CardType::ZhuQueFan) == 4, "朱雀羽扇：♦A、武器、攻击范围4");
+    checkInt("EX 藤甲 = 2", countType(CardType::TengJia), 2);
+    check(sameIdSet(codesOf(CardType::TengJia), {2, 34}), "藤甲精确花色点数：♠2、♣2");
+    check(sameIdSet(codesOf(CardType::BaiYinShiZi), {33}) && cardCategory(CardType::BaiYinShiZi) == CardCategory::Armor, "白银狮子：♣A、防具");
+    check(sameIdSet(codesOf(CardType::HuaLiu), {61}) && cardCategory(CardType::HuaLiu) == CardCategory::DefensiveHorse, "骅骝：♦K、+1 防御坐骑");
+    checkInt("EX 总张数复核", countType(CardType::HuoSha) + countType(CardType::LeiSha) + countType(CardType::Shan) + countType(CardType::Tao) + countType(CardType::Jiu) + countType(CardType::TieSuo) + countType(CardType::HuoGong) + countType(CardType::BingLiang) + countType(CardType::WuXieKeJi) + countType(CardType::GuDingDao) + countType(CardType::ZhuQueFan) + countType(CardType::TengJia) + countType(CardType::BaiYinShiZi) + countType(CardType::HuaLiu), 52);
+}
+
+void testTieSuoRecast() {
+    section("8b. 铁索连环重铸：置入弃牌堆并摸1张，不视为使用锦囊、不可无懈、不触发集智");
+    Pool pool(DeckMode::Military);
+    const int tie = pool.take(CardType::TieSuo, Suit::Club, 10);
+    const int filler = pool.take(CardType::Tao);
+    const int wuxie = pool.take(CardType::WuXieKeJi);
+    const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+    if (tie < 0 || filler < 0 || wuxie < 0 || deck.size() < 4) { check(false, "关键牌可用"); return; }
+    ScenarioSetup setup;
+    setup.seats.push_back(makeSeat("huangyueying", Role::Lord, 3, {tie, filler}));
+    setup.seats.push_back(makeSeat("simayi", Role::Rebel, 3, {wuxie}));
+    setup.deck = deck;
+    Engine engine(GameConfig{});
+    if (!engine.beginScenario(setup)) { check(false, "场景可加载"); return; }
+    bool recastListed = false;
+    bool recastSent = false;
+    bool askedWuxie = false;
+    bool unexpected = false;
+    const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+        if (req.kind == RequestKind::PlayAction && req.player == 0) {
+            if (!recastSent) {
+                recastListed = containsId(req.recastable, tie) && !containsId(req.recastable, filler);
+                resp.type = ResponseType::Recast;
+                resp.cardIds = {tie};
+                recastSent = true;
+                return true;
+            }
+            return false;
+        }
+        if (req.kind == RequestKind::PlayAction) return false;
+        if (req.kind == RequestKind::AskWuxie) askedWuxie = true;
+        unexpected = true;
+        return false;
+    });
+    check(dr.ok && dr.stopped && recastSent && !unexpected, "铁索连环重铸流程完成，期间未产生无懈/其他请求");
+    check(recastListed, "出牌阶段请求 recastable 仅列出手牌区带重铸标识的铁索连环");
+    check(!askedWuxie, "重铸不可被无懈可击：对手持有无懈可击也未被询问");
+    const std::vector<RenderEvent> events = engine.drainEvents();
+    const GameSnapshot snap = engine.snapshot();
+    checkInt("重铸未触发集智（事件无集智技能记录）", hasTextContaining(events, "集智") ? 1 : 0, 0);
+    checkInt("重铸不视为使用锦囊（UseCard 事件 = 0）", countEvent(events, RenderEventType::UseCard), 0);
+    check(hasTextContaining(events, "重铸"), "事件日志记录重铸");
+    check(containsId(snapshotDiscardIds(snap), tie), "重铸的铁索连环置入弃牌堆");
+    check(sameIdSet(snapshotHandIds(snap, 0), {filler, deck[0], deck[1], deck[2]}),
+          "重铸后手牌 = 原手牌 + 摸牌阶段2张 - 铁索连环 + 重铸摸1张");
+    check(sameIdSet(snapshotHandIds(snap, 1), {wuxie}), "对手无懈可击未被打出");
+}
+
+void testTieSuoUse() {
+    section("8c. 铁索连环使用：指定1~2名角色横置/重置");
+    Pool pool(DeckMode::Military);
+    const int t1 = pool.take(CardType::TieSuo);
+    const int t2 = pool.take(CardType::TieSuo);
+    const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+    ScenarioSetup setup;
+    setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {t1, t2}));
+    setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}));
+    setup.seats.push_back(makeSeat("zhaoyun", Role::Rebel, 4, {}));
+    setup.deck = deck;
+    Engine engine(GameConfig{});
+    if (!engine.beginScenario(setup)) { check(false, "场景可加载"); return; }
+    int phase = 0;
+    bool midOk = false;
+    bool unexpected = false;
+    const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+        if (req.kind == RequestKind::PlayAction && req.player == 0) {
+            if (phase == 0) {
+                const ActionOption* opt = findPlayActionTargets(req, CardType::TieSuo, "", t1, {1, 2});
+                if (opt == nullptr) return false;
+                applyOption(*opt, resp);
+                phase = 1;
+                return true;
+            }
+            if (phase == 1) {
+                const GameSnapshot mid = engine.snapshot();
+                midOk = mid.players[1].chained && mid.players[2].chained && !mid.players[0].chained;
+                const ActionOption* opt = findPlayActionTargets(req, CardType::TieSuo, "", t2, {1});
+                if (opt == nullptr) return false;
+                applyOption(*opt, resp);
+                phase = 2;
+                return true;
+            }
+            return false;
+        }
+        if (req.kind == RequestKind::PlayAction) return false;
+        unexpected = true;
+        return false;
+    });
+    check(dr.ok && dr.stopped && !unexpected, "两次铁索连环使用完成");
+    check(midOk, "第一次对两名角色使用铁索连环：seat1、seat2 横置");
+    const GameSnapshot snap = engine.snapshot();
+    check(!snap.players[1].chained && snap.players[2].chained && !snap.players[0].chained,
+          "第二次对 seat1 使用铁索连环：seat1 重置解除连环，seat2 保持横置");
+    const std::vector<int> disc = snapshotDiscardIds(snap);
+    check(containsId(disc, t1) && containsId(disc, t2), "两张铁索连环结算后均进入弃牌堆");
+}
+
+void testChainPropagation() {
+    section("8d. 连环传导：当前回合角色起逆时针、藤甲火伤+1、白银狮子锁1伤、重置与基数只影响当次");
+    Pool pool(DeckMode::Military);
+    const int huoSha = pool.take(CardType::HuoSha);
+    const int teng1 = pool.take(CardType::TengJia);
+    const int teng2 = pool.take(CardType::TengJia);
+    const int baiyin = pool.take(CardType::BaiYinShiZi);
+    const std::vector<int> deck = pool.takeMany(CardType::Shan, 8);
+    ScenarioSetup setup;
+    ScenarioSeat s0 = makeSeat("lvmeng", Role::Rebel, 4, {}, {baiyin});
+    s0.chained = true;
+    ScenarioSeat s1 = makeSeat("ganning", Role::Renegade, 4, {});
+    s1.chained = true;
+    ScenarioSeat s2 = makeSeat("sunquan", Role::Lord, 4, {huoSha});
+    ScenarioSeat s3 = makeSeat("zhangfei", Role::Rebel, 4, {}, {teng1});
+    s3.chained = true;
+    ScenarioSeat s4 = makeSeat("zhaoyun", Role::Rebel, 4, {}, {teng2});
+    s4.chained = true;
+    setup.seats = {s0, s1, s2, s3, s4};
+    setup.deck = deck;
+    setup.firstSeat = 2;  // 当前回合角色 seat2 使用火杀；传导应从 seat2 起逆时针绕桌
+    Engine engine(GameConfig{});
+    if (!engine.beginScenario(setup)) { check(false, "场景可加载"); return; }
+    bool played = false;
+    bool unexpected = false;
+    const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+        if (req.kind == RequestKind::PlayAction && req.player == 2) {
+            if (!played) {
+                const ActionOption* opt = findPlayActionTargets(req, CardType::HuoSha, "", huoSha, {3});
+                if (opt == nullptr) return false;
+                applyOption(*opt, resp);
+                played = true;
+                return true;
+            }
+            return false;
+        }
+        if (req.kind == RequestKind::PlayAction) return false;
+        unexpected = true;
+        return false;
+    });
+    check(dr.ok && dr.stopped && played && !unexpected, "火杀对横置的 seat3 结算完成");
+    const std::vector<RenderEvent> events = engine.drainEvents();
+    const GameSnapshot snap = engine.snapshot();
+    checkInt("seat2 攻击者体力不变", snap.players[2].hp, 4);
+    checkInt("seat3 原目标：藤甲火焰伤害 +1 → 受到 2 点", snap.players[3].hp, 2);
+    checkInt("seat4 首个传导目标：藤甲再 +1 → 以基数2+1 受到 3 点", snap.players[4].hp, 1);
+    checkInt("seat0 传导目标：白银狮子锁为 1 点（不改变后续基数）", snap.players[0].hp, 3);
+    checkInt("seat1 最后传导目标：仍按原基数 2 受到 2 点", snap.players[1].hp, 2);
+    check(!snap.players[0].chained && !snap.players[1].chained && !snap.players[2].chained &&
+              !snap.players[3].chained && !snap.players[4].chained,
+          "所有横置角色结算后均已重置");
+    std::vector<int> dmgTargets;
+    std::vector<int> dmgValues;
+    bool natureOk = true;
+    for (const RenderEvent& ev : events) {
+        if (ev.type != RenderEventType::Damage) continue;
+        dmgTargets.push_back(ev.target);
+        dmgValues.push_back(ev.value);
+        if (ev.value2 != static_cast<int>(DamageNature::Fire)) natureOk = false;
+    }
+    check(dmgTargets == std::vector<int>({3, 4, 0, 1}),
+          "连环传导顺序：从当前回合角色 seat2 起逆时针 → seat3 原目标 → seat4 → seat0 → seat1");
+    check(dmgValues == std::vector<int>({2, 3, 1, 2}),
+          "各次实际伤害值：seat3=2（藤甲）、seat4=3（藤甲）、seat0=1（白银狮子锁伤）、seat1=2（原基数）");
+    check(natureOk, "全部伤害事件保持火焰属性");
+}
+
+void testNonElementalNoChain() {
+    section("8e. 普通伤害不触发连环传导，也不重置横置状态");
+    Pool pool;
+    const int sha = pool.take(CardType::Sha);
+    const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+    ScenarioSetup setup;
+    setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {sha}));
+    ScenarioSeat s1 = makeSeat("zhangfei", Role::Rebel, 4, {});
+    s1.chained = true;
+    ScenarioSeat s2 = makeSeat("zhaoyun", Role::Rebel, 4, {});
+    s2.chained = true;
+    setup.seats.push_back(s1);
+    setup.seats.push_back(s2);
+    setup.deck = deck;
+    Engine engine(GameConfig{});
+    if (!engine.beginScenario(setup)) { check(false, "场景可加载"); return; }
+    bool played = false;
+    bool unexpected = false;
+    const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+        if (req.kind == RequestKind::PlayAction && req.player == 0) {
+            if (!played) {
+                const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {1});
+                if (opt == nullptr) return false;
+                applyOption(*opt, resp);
+                played = true;
+                return true;
+            }
+            return false;
+        }
+        if (req.kind == RequestKind::PlayAction) return false;
+        unexpected = true;
+        return false;
+    });
+    check(dr.ok && dr.stopped && played && !unexpected, "普通杀结算完成");
+    const std::vector<RenderEvent> events = engine.drainEvents();
+    const GameSnapshot snap = engine.snapshot();
+    checkInt("seat1 受到普通伤害 1 点", snap.players[1].hp, 3);
+    checkInt("seat2 未受到传导伤害", snap.players[2].hp, 4);
+    check(snap.players[1].chained && snap.players[2].chained, "普通伤害后横置状态保持，不重置也不传导");
+    checkInt("Damage 事件仅 1 次", countEvent(events, RenderEventType::Damage), 1);
+}
+
+void testJiuMechanics() {
+    section("8f. 酒：出牌阶段限一次且下一张杀伤害+1；濒死自救不受次数限制且不置酒状态");
+    {
+        Pool pool(DeckMode::Military);
+        const int jiu1 = pool.take(CardType::Jiu);
+        const int jiu2 = pool.take(CardType::Jiu);
+        const int sha = pool.take(CardType::Sha);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {jiu1, jiu2, sha}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "酒增伤场景可加载"); return; }
+        int phase = 0;
+        bool drunkAfterJiu = false;
+        bool secondJiuBlocked = false;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (phase == 0) {
+                    const ActionOption* opt = findPlayAction(req, CardType::Jiu, "", jiu1);
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 1;
+                    return true;
+                }
+                if (phase == 1) {
+                    drunkAfterJiu = engine.snapshot().players[0].drunk;
+                    secondJiuBlocked = true;
+                    for (const ActionOption& a : req.actions) {
+                        if (a.cardType == static_cast<int>(CardType::Jiu)) secondJiuBlocked = false;
+                    }
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 2;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && !unexpected, "酒增伤流程正常停止");
+        check(drunkAfterJiu, "出牌阶段使用酒后 drunk = true");
+        check(secondJiuBlocked, "同一回合内第二张【酒】不再列入出牌选项（每回合限一次）");
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        const GameSnapshot snap = engine.snapshot();
+        checkInt("酒杀令张飞受到 2 点伤害", snap.players[1].hp, 2);
+        check(!snap.players[0].drunk, "【杀】结算后消耗酒标记（drunk = false）");
+        int dmgValue = 0;
+        for (const RenderEvent& ev : events) if (ev.type == RenderEventType::Damage && ev.target == 1) dmgValue = ev.value;
+        checkInt("Damage 事件伤害值 = 1+1 = 2", dmgValue, 2);
+    }
+    {
+        Pool pool(DeckMode::Military);
+        const int atkJiu = pool.take(CardType::Jiu);
+        const int sha = pool.take(CardType::Sha);
+        const int j1 = pool.take(CardType::Jiu);
+        const int j2 = pool.take(CardType::Jiu);
+        const int j3 = pool.take(CardType::Jiu);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 8);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 1, {j1, j2, j3}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {atkJiu, sha}));
+        setup.deck = deck;
+        setup.firstSeat = 1;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "濒死酒自救场景可加载"); return; }
+        int phase = 0;
+        int taoSelfAsks = 0;
+        bool firstCandidatesOk = false;
+        bool secondCandidatesOk = false;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 1) {
+                if (phase == 0) {
+                    const ActionOption* opt = findPlayAction(req, CardType::Jiu, "", atkJiu);
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 1;
+                    return true;
+                }
+                if (phase == 1) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {0});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 2;
+                    return true;
+                }
+                if (phase == 2) {
+                    resp.type = ResponseType::EndPlay;
+                    phase = 3;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            if (req.kind == RequestKind::AskCard && req.player == 0 && req.purpose == "tao_self") {
+                ++taoSelfAsks;
+                if (taoSelfAsks == 1) {
+                    firstCandidatesOk = containsId(req.cards, j1) && containsId(req.cards, j2) && containsId(req.cards, j3);
+                    resp.type = ResponseType::RespondCard;
+                    resp.cardIds = {j1};
+                    return true;
+                }
+                if (taoSelfAsks == 2) {
+                    secondCandidatesOk = containsId(req.cards, j2) && containsId(req.cards, j3) && !containsId(req.cards, j1);
+                    resp.type = ResponseType::RespondCard;
+                    resp.cardIds = {j2};
+                    return true;
+                }
+                return false;
+            }
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && !unexpected, "酒杀濒死连续两【酒】自救流程正常停止");
+        checkInt("处于濒死状态的 seat0 连续两次被询问自救", taoSelfAsks, 2);
+        check(firstCandidatesOk && secondCandidatesOk, "两次自救候选均为手牌中的【酒】（第一次三张、第二次剩余两张）");
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        const GameSnapshot snap = engine.snapshot();
+        check(snap.players[0].alive && snap.players[0].hp == 1, "seat0 濒死时连续使用两张【酒】脱离濒死，体力回复至 1");
+        check(!snap.players[0].drunk, "濒死自救使用的【酒】不进入酒状态（drunk = false）");
+        check(sameIdSet(snapshotHandIds(snap, 0), {j3, deck[2], deck[3]}), "seat0 剩余手牌 = 未使用的第三张酒 + 其摸牌阶段2张");
+        check(containsId(snapshotDiscardIds(snap), j1) && containsId(snapshotDiscardIds(snap), j2), "自救用掉的两张【酒】进入弃牌堆");
+        bool dmg2 = false;
+        for (const RenderEvent& ev : events) {
+            if (ev.type == RenderEventType::Damage && ev.target == 0 && ev.value == 2) dmg2 = true;
+        }
+        check(dmg2, "seat1 酒杀造成 2 点伤害使 seat0 体力降至 -1，需两张酒回复至 1");
+    }
+}
+
+void testHuoGong() {
+    section("8g. 火攻：目标展示手牌 → 使用者弃同花色手牌 → 1点火焰伤害（触发连环/藤甲）；可取消放弃");
+    {
+        Pool pool(DeckMode::Military);
+        const int huoGong = pool.take(CardType::HuoGong, Suit::Diamond, 12);
+        const int matchHeart = pool.take(CardType::Shan, Suit::Heart, 2);
+        const int wrongCard = pool.take(CardType::Sha, Suit::Spade, 7);
+        const int shownHeart = pool.take(CardType::Tao, Suit::Heart, 4);
+        const int otherTargetCard = pool.take(CardType::Sha, Suit::Club, 2);
+        const int teng = pool.take(CardType::TengJia);
+        std::vector<int> deck;
+        for (int i = 0; i < 6; ++i) { const int id = pool.take(CardType::Shan, Suit::Diamond); if (id >= 0) deck.push_back(id); }
+        if (huoGong < 0 || matchHeart < 0 || wrongCard < 0 || shownHeart < 0 || otherTargetCard < 0 || teng < 0 || deck.size() < 4) {
+            check(false, "火攻测试关键牌可用");
+            return;
+        }
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {huoGong, matchHeart, wrongCard}));
+        ScenarioSeat t1 = makeSeat("zhangfei", Role::Rebel, 4, {shownHeart, otherTargetCard}, {teng});
+        t1.chained = true;
+        setup.seats.push_back(t1);
+        ScenarioSeat t2 = makeSeat("zhaoyun", Role::Rebel, 4, {});
+        t2.chained = true;
+        setup.seats.push_back(t2);
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "火攻场景可加载"); return; }
+        bool played = false;
+        bool shownOk = false;
+        bool candidatesOk = false;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (!played) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::HuoGong, "", huoGong, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    played = true;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            if (req.kind == RequestKind::ChooseCards && req.purpose == "huogong_show" && req.player == 1) {
+                shownOk = req.title == "火攻" && req.cards == std::vector<int>({shownHeart, otherTargetCard});
+                resp.type = ResponseType::Choose;
+                resp.cardIds = {shownHeart};
+                return true;
+            }
+            if (req.kind == RequestKind::ChooseCards && req.purpose == "huogong_discard" && req.player == 0) {
+                candidatesOk = req.canCancel && req.cards == std::vector<int>({matchHeart});
+                resp.type = ResponseType::Choose;
+                resp.cardIds = {matchHeart};
+                return true;
+            }
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && played && !unexpected, "火攻结算完成无意外请求");
+        check(shownOk, "火攻先由目标角色从两张手牌中选择一张展示");
+        check(candidatesOk, "火攻弃牌候选仅包含与展示牌同花色的手牌，且允许取消放弃");
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        const GameSnapshot snap = engine.snapshot();
+        checkInt("seat1 原目标：火攻1点 + 藤甲火焰+1 = 受到 2 点", snap.players[1].hp, 2);
+        checkInt("seat2 连环传导：同来源同属性同伤害值基数 2 → 受到 2 点", snap.players[2].hp, 2);
+        check(!snap.players[1].chained && !snap.players[2].chained, "火攻火焰伤害触发连环后双方重置");
+        check(sameIdSet(snapshotHandIds(snap, 1), {shownHeart, otherTargetCard}), "目标仅展示手牌，未失去所展示牌");
+        check(sameIdSet(snapshotHandIds(snap, 0), {wrongCard, deck[0], deck[1]}), "seat0 使用火攻并弃置 matchHeart 后手牌正确");
+        const std::vector<int> disc = snapshotDiscardIds(snap);
+        check(containsId(disc, huoGong) && containsId(disc, matchHeart), "火攻实体牌与弃置的同花色手牌进入弃牌堆");
+        bool dmgOk = true;
+        std::vector<int> targets;
+        std::vector<int> vals;
+        for (const RenderEvent& ev : events) {
+            if (ev.type != RenderEventType::Damage) continue;
+            targets.push_back(ev.target);
+            vals.push_back(ev.value);
+            if (ev.value2 != static_cast<int>(DamageNature::Fire)) dmgOk = false;
+        }
+        check(targets == std::vector<int>({1, 2}) && vals == std::vector<int>({2, 2}) && dmgOk,
+              "火攻伤害事件：先 seat1 后 seat2，均火焰属性值2（含藤甲与传导）");
+    }
+    {
+        Pool pool(DeckMode::Military);
+        const int huoGong = pool.take(CardType::HuoGong);
+        const int matchHeart = pool.take(CardType::Shan, Suit::Heart, 2);
+        const int targetCard = pool.take(CardType::Tao, Suit::Heart, 4);
+        const int deckCard = pool.take(CardType::Shan, Suit::Diamond, 2);
+        const int deckCard2 = pool.take(CardType::Shan, Suit::Diamond, 3);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {huoGong, matchHeart}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {targetCard}));
+        setup.deck = {deckCard, deckCard2};
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "火攻取消场景可加载"); return; }
+        bool played = false;
+        bool cancelled = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (!played) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::HuoGong, "", huoGong, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    played = true;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            if (req.kind == RequestKind::ChooseCards && req.purpose == "huogong_show") {
+                resp.type = ResponseType::Choose;
+                resp.cardIds = {targetCard};
+                return true;
+            }
+            if (req.kind == RequestKind::ChooseCards && req.purpose == "huogong_discard") {
+                cancelled = req.canCancel;
+                resp.type = ResponseType::Pass;
+                return true;
+            }
+            return false;
+        });
+        check(dr.ok && dr.stopped && played && cancelled, "火攻取消：弃牌阶段可放弃，不弃牌也不造成伤害");
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        const GameSnapshot snap = engine.snapshot();
+        checkInt("取消后 seat1 体力不变", snap.players[1].hp, 4);
+        checkInt("取消后无伤害事件", countEvent(events, RenderEventType::Damage), 0);
+        check(sameIdSet(snapshotHandIds(snap, 0), {matchHeart, deckCard, deckCard2}), "取消后同花色手牌仍保留在手中");
+    }
+}
+
+void testBingLiang() {
+    section("8h. 兵粮寸断：使用距离≤1受坐骑/马术影响；判定不为梅花跳过摸牌阶段、梅花失效");
+    auto runRangeCase = [](const std::string& general, bool offensiveHorse, const std::vector<int>& expected) {
+        Pool pool(DeckMode::Military);
+        const int bing = pool.take(CardType::BingLiang);
+        const int defHorse = pool.take(CardType::DiLu);
+        const int offHorse = pool.take(CardType::ChiTu);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat(general, Role::Lord, 4, {bing}, offensiveHorse ? std::vector<int>{offHorse} : std::vector<int>{}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {defHorse}));
+        setup.seats.push_back(makeSeat("zhaoyun", Role::Rebel, 4, {}));
+        setup.seats.push_back(makeSeat("ganning", Role::Renegade, 4, {}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "兵粮距离场景可加载"); return; }
+        std::vector<int> seen;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            (void)resp;
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                for (const ActionOption& a : req.actions) {
+                    if (a.cardType != static_cast<int>(CardType::BingLiang) || a.cardIds != std::vector<int>{bing}) continue;
+                    for (int t : a.targetIds) if (!containsId(seen, t)) seen.push_back(t);
+                }
+                return false;
+            }
+            return false;
+        });
+        std::string seenText;
+        for (int t : seen) seenText += std::to_string(t) + " ";
+        checkImpl(dr.stopped && sameIdSet(seen, expected), general + (offensiveHorse ? " + -1马" : "") + "：兵粮寸断合法目标集合符合距离计算", "seen=" + seenText);
+    };
+    runRangeCase("sunquan", false, {3});       // seat1 装备+1马使距离=2；seat2 基础距离2；仅 seat3 距离1
+    runRangeCase("sunquan", true, {1, 2, 3});  // 进攻马-1：seat1 1+1-1=1，seat2 2-1=1，seat3 1
+    runRangeCase("machao", false, {1, 2, 3});  // 马术-1：seat1 1+1-1=1，seat2 2-1=1，seat3 1
+
+    auto runJudgeCase = [](bool clubJudge) {
+        const std::string label = clubJudge ? "判定为梅花：兵粮寸断失效" : "判定不为梅花：跳过摸牌阶段";
+        Pool pool(DeckMode::Military);
+        const int bing = pool.take(CardType::BingLiang);
+        const int judgeCard = clubJudge ? pool.take(CardType::Sha, Suit::Club) : pool.take(CardType::Sha, Suit::Spade);
+        std::vector<int> deck;
+        const int d0 = pool.take(CardType::Shan, Suit::Diamond);
+        const int d1 = pool.take(CardType::Shan, Suit::Diamond);
+        deck.push_back(d0);
+        deck.push_back(d1);
+        deck.push_back(judgeCard);
+        std::vector<int> after;
+        for (int i = 0; i < 4; ++i) { const int id = pool.take(CardType::Shan, Suit::Diamond); if (id >= 0) { after.push_back(id); deck.push_back(id); } }
+        if (bing < 0 || judgeCard < 0 || after.size() < 2) { check(false, label + "：关键牌可用"); return; }
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {bing}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, label + "：场景可加载"); return; }
+        int phase = 0;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (phase == 0) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::BingLiang, "", bing, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 1;
+                    return true;
+                }
+                resp.type = ResponseType::EndPlay;
+                phase = 2;
+                return true;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && !unexpected, label + "：流程正常停止在张飞出牌阶段");
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        const GameSnapshot snap = engine.snapshot();
+        checkInt(label + "：当前回合角色 = seat1", snap.currentPlayer, 1);
+        check(snapshotJudgeIds(snap, 1).empty(), label + "：兵粮寸断结算后离开判定区");
+        check(containsId(snapshotDiscardIds(snap), bing) && containsId(snapshotDiscardIds(snap), judgeCard),
+              label + "：兵粮寸断与判定牌进入弃牌堆");
+        int p1Draws = 0;
+        for (const RenderEvent& ev : events) if (ev.type == RenderEventType::Draw && ev.player == 1) ++p1Draws;
+        if (clubJudge) {
+            check(sameIdSet(snapshotHandIds(snap, 1), {after[0], after[1]}), label + "：张飞摸牌阶段正常摸两张");
+            checkInt(label + "：张飞摸牌事件 = 1", p1Draws, 1);
+            check(!hasTextContaining(events, "跳过摸牌阶段"), label + "：未跳过摸牌阶段");
+        } else {
+            check(snapshotHandIds(snap, 1).empty(), label + "：张飞跳过摸牌阶段，手牌为空");
+            checkInt(label + "：张飞无摸牌事件", p1Draws, 0);
+            check(hasTextContaining(events, "跳过摸牌阶段"), label + "：日志包含跳过摸牌阶段");
+        }
+    };
+    runJudgeCase(true);
+    runJudgeCase(false);
+}
+
+void testMilitaryEquipment() {
+    section("8i. 军争装备：古锭刀/朱雀羽扇/藤甲/白银狮子/骅骝全部效果");
+    // ---- 古锭刀：目标没有手牌时杀伤害+1 ----
+    auto runGuding = [](bool targetHasHand) {
+        Pool pool(DeckMode::Military);
+        const int guding = pool.take(CardType::GuDingDao);
+        const int sha = pool.take(CardType::Sha);
+        const int extra = pool.take(CardType::Tao);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {sha}, {guding}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, targetHasHand ? std::vector<int>{extra} : std::vector<int>{}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "古锭刀场景可加载"); return; }
+        bool played = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (!played) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    played = true;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        });
+        check(dr.ok && dr.stopped && played, std::string("古锭刀") + (targetHasHand ? "目标有手牌" : "目标空手牌") + "：流程正常");
+        const GameSnapshot snap = engine.snapshot();
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        int dmg = 0;
+        for (const RenderEvent& ev : events) if (ev.type == RenderEventType::Damage && ev.target == 1) dmg = ev.value;
+        if (targetHasHand) {
+            check(dmg == 1 && snap.players[1].hp == 3, "古锭刀：目标有手牌时伤害不加，仍为 1 点");
+        } else {
+            check(dmg == 2 && snap.players[1].hp == 2, "古锭刀：使用杀对空手牌目标造成伤害时 +1（1→2）");
+        }
+    };
+    runGuding(false);
+    runGuding(true);
+    // ---- 朱雀羽扇：询问发动，普通杀改当火杀（对藤甲生效且火伤+1） ----
+    {
+        Pool pool(DeckMode::Military);
+        const int zhuque = pool.take(CardType::ZhuQueFan);
+        const int sha = pool.take(CardType::Sha);
+        const int teng = pool.take(CardType::TengJia);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {sha}, {zhuque}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {teng}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "朱雀羽扇场景可加载"); return; }
+        int phase = 0;
+        bool asked = false;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (phase == 0) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 1;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            if (req.kind == RequestKind::ChooseOption && req.purpose == "zhuque" && req.player == 0) {
+                asked = req.skillId == "zhuque" && req.options.size() >= 2 && req.options[0] == "发动";
+                resp.type = ResponseType::Choose;
+                resp.option = 0;
+                return true;
+            }
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && !unexpected && asked, "朱雀羽扇：使用普通杀时询问是否发动，选择发动后结算完成");
+        const GameSnapshot snap = engine.snapshot();
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        checkInt("朱雀羽扇：普通杀转为火杀后对藤甲有效且藤甲火焰伤害+1 → 2 点", snap.players[1].hp, 2);
+        bool useOk = false;
+        bool dmgOk = false;
+        for (const RenderEvent& ev : events) {
+            if (ev.type == RenderEventType::UseCard && ev.cardId == sha && ev.cardType == static_cast<int>(CardType::HuoSha) && ev.skillId == "zhuque") useOk = true;
+            if (ev.type == RenderEventType::Damage && ev.target == 1 && ev.value == 2 && ev.value2 == static_cast<int>(DamageNature::Fire)) dmgOk = true;
+        }
+        check(useOk && dmgOk, "朱雀羽扇：UseCard 为火杀且伤害事件为火焰 2 点");
+    }
+    // ---- 藤甲：南蛮入侵/万箭齐发无效；普通杀无效；青釭剑无视；火伤+1 ----
+    {
+        Pool pool(DeckMode::Military);
+        const int nanman = pool.take(CardType::NanManRuQin);
+        const int wanjian = pool.take(CardType::WanJianQiFa);
+        const int teng = pool.take(CardType::TengJia);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {nanman, wanjian}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {teng}));
+        setup.seats.push_back(makeSeat("zhaoyun", Role::Rebel, 4, {}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "藤甲群攻场景可加载"); return; }
+        int phase = 0;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (phase == 0) {
+                    const ActionOption* opt = findPlayAction(req, CardType::NanManRuQin, "", nanman);
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 1;
+                    return true;
+                }
+                if (phase == 1) {
+                    const ActionOption* opt = findPlayAction(req, CardType::WanJianQiFa, "", wanjian);
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 2;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && !unexpected, "藤甲对南蛮入侵/万箭齐发无效：未向藤甲角色请求响应，流程完成");
+        const GameSnapshot snap = engine.snapshot();
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        checkInt("藤甲角色免疫南蛮入侵与万箭齐发：体力保持 4", snap.players[1].hp, 4);
+        checkInt("无藤甲角色 seat2 依次受到南蛮/万箭各1点 → 体力2", snap.players[2].hp, 2);
+        checkInt("两次藤甲无效抵消事件", countEvent(events, RenderEventType::Nullify), 2);
+        check(hasTextContaining(events, "藤甲") && hasTextContaining(events, "南蛮入侵") && hasTextContaining(events, "万箭齐发"),
+              "事件文本记录藤甲令南蛮入侵/万箭齐发无效");
+    }
+    auto runShaVsTeng = [](bool withQinggang) {
+        Pool pool(DeckMode::Military);
+        const int sha = pool.take(CardType::Sha);
+        const int teng = pool.take(CardType::TengJia);
+        const int qinggang = pool.take(CardType::QingGangJian);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {sha}, withQinggang ? std::vector<int>{qinggang} : std::vector<int>{}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {teng}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "藤甲普杀场景可加载"); return; }
+        bool played = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (!played) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    played = true;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        });
+        check(dr.ok && dr.stopped && played, std::string("藤甲普通杀") + (withQinggang ? "（青釭剑）" : "") + "：流程完成");
+        const GameSnapshot snap = engine.snapshot();
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        if (withQinggang) {
+            checkInt("青釭剑无视藤甲：普通杀生效造成 1 点伤害（体力3）", snap.players[1].hp, 3);
+            checkInt("青釭剑无视藤甲：不产生藤甲无效事件", countEvent(events, RenderEventType::Nullify), 0);
+            checkInt("青釭剑伤害事件 1 次", countEvent(events, RenderEventType::Damage), 1);
+        } else {
+            checkInt("藤甲令普通杀无效：体力保持 4", snap.players[1].hp, 4);
+            checkInt("藤甲令普通杀无效：无伤害事件", countEvent(events, RenderEventType::Damage), 0);
+            checkInt("藤甲令普通杀无效：Nullify 事件 = 1", countEvent(events, RenderEventType::Nullify), 1);
+            check(hasTextContaining(events, "普通【杀】无效"), "事件文本说明普通杀被藤甲无效");
+        }
+    };
+    runShaVsTeng(false);
+    runShaVsTeng(true);
+    {
+        Pool pool(DeckMode::Military);
+        const int huoSha = pool.take(CardType::HuoSha);
+        const int teng = pool.take(CardType::TengJia);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {huoSha}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {teng}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "藤甲火杀场景可加载"); return; }
+        bool played = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (!played) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::HuoSha, "", huoSha, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    played = true;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        });
+        check(dr.ok && dr.stopped && played, "火杀对藤甲流程完成");
+        const GameSnapshot snap = engine.snapshot();
+        checkInt("藤甲受到火焰伤害 +1：火杀基础1 → 最终2点（体力2）", snap.players[1].hp, 2);
+    }
+    // ---- 白银狮子：锁伤1 + 失去时回复1体力 ----
+    {
+        Pool pool(DeckMode::Military);
+        const int jiu = pool.take(CardType::Jiu);
+        const int sha = pool.take(CardType::Sha);
+        const int baiyin = pool.take(CardType::BaiYinShiZi);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {jiu, sha}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {baiyin}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "白银狮子锁伤场景可加载"); return; }
+        int phase = 0;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (phase == 0) {
+                    const ActionOption* opt = findPlayAction(req, CardType::Jiu, "", jiu);
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 1;
+                    return true;
+                }
+                if (phase == 1) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::Sha, "", sha, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    phase = 2;
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        });
+        check(dr.ok && dr.stopped, "酒杀命中白银狮子流程完成");
+        const GameSnapshot snap = engine.snapshot();
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        int dmg = 0;
+        for (const RenderEvent& ev : events) if (ev.type == RenderEventType::Damage && ev.target == 1) dmg = ev.value;
+        check(dmg == 1 && snap.players[1].hp == 3, "白银狮子：酒杀基础伤害2 > 1 被改为1点（体力4→3）");
+        check(hasTextContaining(events, "白银狮子") && hasTextContaining(events, "改为1点"), "事件文本记录白银狮子锁伤");
+    }
+    {
+        Pool pool(DeckMode::Military);
+        const int baiyin = pool.take(CardType::BaiYinShiZi);
+        const int shun = pool.take(CardType::ShunShouQianYang);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {shun}));
+        setup.seats.push_back(makeSeat("zhugeliang", Role::Rebel, 2, {}, {baiyin}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "白银狮子回血场景可加载"); return; }
+        bool played = false;
+        bool chose = false;
+        bool unexpected = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                if (!played) {
+                    const ActionOption* opt = findPlayActionTargets(req, CardType::ShunShouQianYang, "", shun, {1});
+                    if (opt == nullptr) return false;
+                    applyOption(*opt, resp);
+                    played = true;
+                    return true;
+                }
+                return false;
+            }
+            if (req.kind == RequestKind::PlayAction) return false;
+            if (req.kind == RequestKind::ChooseOption && req.purpose == "shunshou" && req.player == 0) {
+                chose = req.optionCards == std::vector<int>({baiyin});
+                resp.type = ResponseType::Choose;
+                resp.option = 0;
+                return true;
+            }
+            unexpected = true;
+            return false;
+        });
+        check(dr.ok && dr.stopped && played && chose && !unexpected, "顺手牵羊获得白银狮子流程完成");
+        const GameSnapshot snap = engine.snapshot();
+        const std::vector<RenderEvent> events = engine.drainEvents();
+        check(snapshotEquipIds(snap, 1).empty() && containsId(snapshotHandIds(snap, 0), baiyin), "seat1 的白银狮子被顺走后进入 seat0 手牌");
+        checkInt("白银狮子失去后 seat1 回复1点体力：2→3", snap.players[1].hp, 3);
+        bool healed = false;
+        for (const RenderEvent& ev : events) if (ev.type == RenderEventType::Heal && ev.player == 1 && ev.value == 1) healed = true;
+        check(healed, "产生 seat1 回复1点体力的事件");
+    }
+    // ---- 骅骝：+1 防御坐骑 ----
+    {
+        Pool pool(DeckMode::Military);
+        const int hualiu = pool.take(CardType::HuaLiu);
+        const std::vector<int> deck = pool.takeMany(CardType::Shan, 6);
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("sunquan", Role::Lord, 4, {}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}, {hualiu}));
+        setup.seats.push_back(makeSeat("zhaoyun", Role::Rebel, 4, {}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) { check(false, "骅骝场景可加载"); return; }
+        checkInt("骅骝：其他角色计算与装备者的距离+1（3人局相邻 1→2）", engine.distance(0, 1), 2);
+        checkInt("对照组：其他角色与未装备坐骑的 seat2 距离仍为1", engine.distance(0, 2), 1);
+    }
+}
+
 struct AiRun {
     bool finished = false;
     int actions = 0;
@@ -3772,6 +4746,15 @@ int runAll() {
     testJianxiong();
     testJianxiongConversion();
     testLordRewards();
+    testMilitaryDeck();
+    testTieSuoRecast();
+    testTieSuoUse();
+    testChainPropagation();
+    testNonElementalNoChain();
+    testJiuMechanics();
+    testHuoGong();
+    testBingLiang();
+    testMilitaryEquipment();
     testXiaojiEquipReplace();
     testLianyingImmediate();
     testRende();

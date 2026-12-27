@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css?v=20261227-hud2">
+<link rel="stylesheet" href="./style.css?v=20261228-military2a">
 </head>
 <body>
   <div id="app" class="app">
@@ -124,6 +124,7 @@
               <div class="action-slot">
                 <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
                   <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
+                  <button class="btn ghost float-btn" id="btnRecast" type="button">重铸</button>
                   <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
                   <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
                 </div>
@@ -162,6 +163,8 @@
                   <div class="skill-list" id="skillList"></div>
                 </div>
               </div>
+              <span class="state-badge state-chain hidden" id="selfChain" title="横置：受到属性伤害时将触发连环传导">横置</span>
+              <span class="state-badge state-drunk hidden" id="selfDrunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>
               <div class="hand-count hero-hand" id="selfHand" aria-live="off"></div>
               <div class="seat-phase hero-phase hidden" id="selfPhase" role="status"></div>
               <div class="self-float-layer" id="selfFloatLayer" aria-hidden="true"></div>
@@ -206,6 +209,13 @@
           <label class="field">
             <span>玩家人数</span>
             <select id="setPlayers"></select>
+          </label>
+          <label class="field">
+            <span>牌库模式</span>
+            <select id="setDeckMode">
+              <option value="military">军争篇 (160牌)</option>
+              <option value="standard">标准版 (108牌)</option>
+            </select>
           </label>
           <label class="field">
             <span>随机种子</span>
@@ -299,6 +309,6 @@
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
 
-  <script type="module" src="./app.js?v=20261227-hud2"></script>
+<script type="module" src="./app.js?v=20261228-military2a"></script>
 </body>
 </html>

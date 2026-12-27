@@ -97,6 +97,59 @@ std::vector<Card> buildStandardDeck() {
     return deck;
 }
 
+// 军争篇 EX 52 牌（官方花色/点数；与标准 108 牌合并为 160 牌）。
+std::vector<Card> buildMilitaryExpansion() {
+    std::vector<Card> deck;
+    deck.reserve(52);
+    auto add = [&deck](Suit suit, std::uint8_t rank, CardType type) {
+        Card c;
+        c.id = static_cast<int>(deck.size());
+        c.type = type;
+        c.suit = suit;
+        c.rank = rank;
+        deck.push_back(c);
+    };
+    const Suit S = Suit::Spade;
+    const Suit H = Suit::Heart;
+    const Suit C = Suit::Club;
+    const Suit D = Suit::Diamond;
+    using CT = CardType;
+
+    // Spades (13): A古锭刀 2藤甲 3酒 4-8雷杀 9酒 10兵粮寸断 J/Q铁索连环 K无懈可击
+    add(S, 1, CT::GuDingDao); add(S, 2, CT::TengJia); add(S, 3, CT::Jiu);
+    add(S, 4, CT::LeiSha); add(S, 5, CT::LeiSha); add(S, 6, CT::LeiSha); add(S, 7, CT::LeiSha); add(S, 8, CT::LeiSha);
+    add(S, 9, CT::Jiu); add(S, 10, CT::BingLiang); add(S, 11, CT::TieSuo); add(S, 12, CT::TieSuo); add(S, 13, CT::WuXieKeJi);
+
+    // Clubs (13): A白银狮子 2藤甲 3酒 4兵粮寸断 5-8雷杀 9酒 10-J-Q-K铁索连环
+    add(C, 1, CT::BaiYinShiZi); add(C, 2, CT::TengJia); add(C, 3, CT::Jiu); add(C, 4, CT::BingLiang);
+    add(C, 5, CT::LeiSha); add(C, 6, CT::LeiSha); add(C, 7, CT::LeiSha); add(C, 8, CT::LeiSha);
+    add(C, 9, CT::Jiu); add(C, 10, CT::TieSuo); add(C, 11, CT::TieSuo); add(C, 12, CT::TieSuo); add(C, 13, CT::TieSuo);
+
+    // Hearts (13): A无懈可击 2/3火攻 4/7/10火杀 5/6桃 8/9/J/Q闪 K无懈可击
+    add(H, 1, CT::WuXieKeJi); add(H, 2, CT::HuoGong); add(H, 3, CT::HuoGong);
+    add(H, 4, CT::HuoSha); add(H, 5, CT::Tao); add(H, 6, CT::Tao); add(H, 7, CT::HuoSha);
+    add(H, 8, CT::Shan); add(H, 9, CT::Shan); add(H, 10, CT::HuoSha); add(H, 11, CT::Shan); add(H, 12, CT::Shan); add(H, 13, CT::WuXieKeJi);
+
+    // Diamonds (13): A朱雀羽扇 2/3桃 4/5火杀 6/7/8/10/J闪 9酒 Q火攻 K骅骝
+    add(D, 1, CT::ZhuQueFan); add(D, 2, CT::Tao); add(D, 3, CT::Tao); add(D, 4, CT::HuoSha); add(D, 5, CT::HuoSha);
+    add(D, 6, CT::Shan); add(D, 7, CT::Shan); add(D, 8, CT::Shan); add(D, 9, CT::Jiu);
+    add(D, 10, CT::Shan); add(D, 11, CT::Shan); add(D, 12, CT::HuoGong); add(D, 13, CT::HuaLiu);
+    return deck;
+}
+
+std::vector<Card> buildGameDeck(DeckMode mode) {
+    std::vector<Card> deck = buildStandardDeck();
+    if (mode == DeckMode::Military) {
+        const std::vector<Card> extra = buildMilitaryExpansion();
+        for (const Card& c : extra) {
+            Card copy = c;
+            copy.id = static_cast<int>(deck.size());
+            deck.push_back(copy);
+        }
+    }
+    return deck;
+}
+
 namespace {
 
 using TriggerFn = std::function<bool(const Engine&, int, TriggerEvent, const TriggerContext&)>;
@@ -360,7 +413,7 @@ void StandardPack::install(Engine& engine) const {
 
     addView("wusheng", "武圣", "你可以将一张红色牌当【杀】使用或打出。", SkillCategory::ViewAs,
             [](const Engine&, int, const Card& c, ViewAsUse, int) -> int {
-                if (isRed(c.suit) && c.type != CardType::Sha) return static_cast<int>(CardType::Sha);
+                if (isRed(c.suit) && !isShaType(c.type)) return static_cast<int>(CardType::Sha);
                 return -1;
             });
 
@@ -380,7 +433,7 @@ void StandardPack::install(Engine& engine) const {
     addView("longdan", "龙胆", "你可以将【杀】当【闪】、【闪】当【杀】使用或打出。", SkillCategory::ViewAs,
             [](const Engine&, int, const Card& c, ViewAsUse, int) -> int {
                 if (c.type == CardType::Shan) return static_cast<int>(CardType::Sha);
-                if (c.type == CardType::Sha) return static_cast<int>(CardType::Shan);
+                if (isShaType(c.type)) return static_cast<int>(CardType::Shan);
                 return -1;
             });
 

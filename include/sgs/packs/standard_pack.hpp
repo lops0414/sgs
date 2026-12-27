@@ -9,6 +9,9 @@ namespace sgs {
 
 // Standard 108-card deck builder (exact suit / rank / EX cards).
 std::vector<Card> buildStandardDeck();
+// 军争篇 EX 52 牌（id 为 0..51，合并时重新编号）与完整牌库（标准 108 / 军争 160）。
+std::vector<Card> buildMilitaryExpansion();
+std::vector<Card> buildGameDeck(DeckMode mode);
 
 // Standard pack: 108 cards + 25 generals + every standard skill.
 class StandardPack final : public IExpansionPack {

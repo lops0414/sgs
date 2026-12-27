@@ -91,7 +91,7 @@ bool Engine::beginScenario(const ScenarioSetup& setup) {
     if (started_) return false;
     const int n = static_cast<int>(setup.seats.size());
     if (n < 1 || n > 8) return false;
-    const std::vector<Card> deckTemplate = buildStandardDeck();
+    const std::vector<Card> deckTemplate = buildGameDeck(config_.deckMode);
     const int cardCount = static_cast<int>(deckTemplate.size());
 
     // ---- validate every reference before touching engine state -----------
@@ -162,7 +162,9 @@ bool Engine::beginScenario(const ScenarioSetup& setup) {
         if (p.hp <= 0) p.hp = 1;
         p.alive = true;
         p.chained = false;
+        p.chained = s.chained;
         p.luoyi = false;
+        p.drunk = false;
         p.skills = p.general.skills;
         p.hand.clear();
         p.equips.clear();
@@ -297,7 +299,7 @@ void Engine::setupGame() {
         return static_cast<int>(setupRng() % static_cast<uint32_t>(n));
     };
     rng_.seed(config_.seed);
-    cards_ = buildStandardDeck();
+    cards_ = buildGameDeck(config_.deckMode);
     const int n = config_.playerCount;
     zones_.assign(cards_.size(), Zone::Removed);
     owners_.assign(cards_.size(), -1);
@@ -432,6 +434,7 @@ void Engine::setupGame() {
         p.alive = true;
         p.chained = false;
         p.luoyi = false;
+        p.drunk = false;
         p.skills = p.general.skills;
         p.hand.clear();
         p.equips.clear();
@@ -530,6 +533,7 @@ GameSnapshot Engine::snapshot() const {
         v.handCount = static_cast<int>(p.hand.size());
         v.alive = p.alive;
         v.chained = p.chained;
+        v.drunk = p.drunk;
         v.isCurrent = (seat == currentPlayer_) && p.alive;
         v.isLord = p.role == Role::Lord;
         v.attackRange = attackRangeOf(seat);
@@ -850,7 +854,13 @@ void Engine::afterHandLoss(int seat) {
     drawCards(seat, 1);
 }
 
-void Engine::afterEquipLoss(int seat) {
+void Engine::afterEquipLoss(int seat, int lostCardId) {
+    if (!alive(seat)) return;
+    // 【白银狮子②】失去装备区里的白银狮子后回复1点体力（被拆/顺/替换/弃置/转化使用均走这里）。
+    if (lostCardId >= 0 && lostCardId < static_cast<int>(cards_.size()) && cards_[static_cast<std::size_t>(lostCardId)].type == CardType::BaiYinShiZi) {
+        emitInfo(player(seat).general.name + " 失去【白银狮子】，回复1点体力");
+        recover(seat, 1, seat);
+    }
     if (!alive(seat) || !hasSkill(seat, "xiaoji")) return;
     emitSkill(seat, "枭姬");
     drawCards(seat, 2);
@@ -859,7 +869,7 @@ void Engine::afterEquipLoss(int seat) {
 void Engine::loseEquip(int seat, int cardId) {
     if (!isInEquip(seat, cardId)) return;
     attachToZone(cardId, Zone::Discard, -1);
-    afterEquipLoss(seat);
+    afterEquipLoss(seat, cardId);
 }
 
 void Engine::moveHandCardsOut(int seat, const std::vector<int>& cardIds, Zone destZone, int destOwner) {
@@ -892,7 +902,7 @@ void Engine::moveOwnCardsOut(int seat, const std::vector<int>& cardIds, Zone des
     for (int id : equipCards) {
         if (!isInEquip(seat, id)) continue;
         attachToZone(id, destZone, -1);
-        afterEquipLoss(seat);
+        afterEquipLoss(seat, id);
     }
 }
 
@@ -1012,7 +1022,7 @@ bool Engine::gainCard(int taker, int fromSeat, int cardId) {
         emit(ev);
         detachCard(cardId);
         attachToZone(cardId, Zone::Hand, taker);
-        afterEquipLoss(fromSeat);
+        afterEquipLoss(fromSeat, cardId);
         return true;
     }
     if (fromSeat >= 0 && fromSeat < playerCount() && containsValue(players_[static_cast<std::size_t>(fromSeat)].judge, cardId)) {
@@ -1085,6 +1095,7 @@ Task<void> Engine::runTurn(int seat) {
     phase_ = Phase::Start;
     PlayerState& p = players_[static_cast<std::size_t>(seat)];
     p.luoyi = false;  // Luoyi lasts until the owner's next turn starts.
+    p.drunk = false;  // 酒状态仅持续到本回合结束
     skillUses_[static_cast<std::size_t>(seat)].clear();
     shaUsed_[static_cast<std::size_t>(seat)] = 0;
     skipMask_[static_cast<std::size_t>(seat)] = 0;
@@ -1106,6 +1117,7 @@ Task<void> Engine::runTurn(int seat) {
         co_await runDiscardPhase(seat);
     }
     if (!finished_ && alive(seat)) co_await runEndPhase(seat);
+    players_[static_cast<std::size_t>(seat)].drunk = false;
 
     emit(makeEvent(RenderEventType::TurnEnd, seat, players_[static_cast<std::size_t>(seat)].general.name + " 的回合结束"));
 }
@@ -1204,6 +1216,15 @@ Task<void> Engine::runJudgePhase(int seat) {
                     attachToZone(delayedId, Zone::Discard, -1);
                 }
             }
+        } else if (delayedType == CardType::BingLiang) {
+            // 【兵粮寸断】：判定结果不为梅花时跳过摸牌阶段；为梅花则无效。
+            if (jr.card.suit != Suit::Club) {
+                skipMask_[static_cast<std::size_t>(seat)] |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(Phase::Draw));
+                emit(makeEvent(RenderEventType::Info, seat, player(seat).general.name + " 的【兵粮寸断】判定不为梅花，跳过摸牌阶段"));
+            } else {
+                emit(makeEvent(RenderEventType::Info, seat, player(seat).general.name + " 的【兵粮寸断】判定为梅花，无效"));
+            }
+            attachToZone(delayedId, Zone::Discard, -1);
         } else {
             attachToZone(delayedId, Zone::Discard, -1);
         }
@@ -1238,10 +1259,33 @@ Task<void> Engine::runPlayPhase(int seat) {
         req.cards = player(seat).hand;
         req.actions = collectPlayActions(seat);
         req.skills = collectActiveSkills(seat);
+        for (int id : player(seat).hand) {
+            if (card(id).type == CardType::TieSuo) req.recastable.push_back(id);
+        }
 
         ActionResponse resp = co_await request(req);
         if (finished_ || !alive(seat)) co_return;
         if (resp.type == ResponseType::EndPlay) break;
+        if (resp.type == ResponseType::Recast) {
+            // 重铸：声明此牌并置入处理区，然后置入弃牌堆，最后摸一张牌。
+            // 不视为使用锦囊，不触发集智等使用类技能，也不可被无懈可击响应。
+            const int rid = resp.cardIds.size() == 1 ? resp.cardIds[0] : -1;
+            if (rid < 0 || !isInHand(seat, rid) || card(rid).type != CardType::TieSuo) {
+                lastError_ = "只能重铸手牌区里带重铸标识的【铁索连环】";
+                emit(makeEvent(RenderEventType::Error, seat, "只能重铸手牌区里的【铁索连环】"));
+                continue;
+            }
+            moveHandCardsOut(seat, {rid}, Zone::Table, -1);
+            attachToZone(rid, Zone::Discard, -1);
+            RenderEvent recastEv = makeEvent(RenderEventType::Discard, seat,
+                                              player(seat).general.name + " 重铸了 " + cardLabel(rid) + "，摸一张牌");
+            recastEv.cardId = rid;
+            recastEv.cardType = static_cast<int>(CardType::TieSuo);
+            recastEv.value = 1;
+            emit(recastEv);
+            drawCards(seat, 1);
+            continue;
+        }
         if (resp.type == ResponseType::PlayCard) {
             bool found = false;
             ActionOption chosen;
@@ -1305,6 +1349,10 @@ Task<void> Engine::runPlayPhase(int seat) {
                         use.physical = cards;
                         use.targets = {target};
                         use.skillId = "zhangba";
+                        if (players_[static_cast<std::size_t>(seat)].drunk) {
+                            use.bonusDamage = 1;
+                            players_[static_cast<std::size_t>(seat)].drunk = false;
+                        }
                         RenderEvent ev = makeEvent(RenderEventType::UseCard, seat,
                                                    player(seat).general.name + " 发动【丈八蛇矛】，将两张手牌当【杀】对 " +
                                                        player(target).general.name + " 使用");

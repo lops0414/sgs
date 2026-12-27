@@ -91,6 +91,18 @@ enum class CardType : std::uint16_t {
     DiLu,
     JueYing,
     ZhuaHuangFeiDian,
+    // ---- 军争篇 EX 52 牌 ----
+    HuoSha,
+    LeiSha,
+    Jiu,
+    TieSuo,
+    HuoGong,
+    BingLiang,
+    GuDingDao,
+    ZhuQueFan,
+    TengJia,
+    BaiYinShiZi,
+    HuaLiu,
     Count,
 };
 
@@ -130,6 +142,17 @@ inline const char* cardTypeName(CardType t) noexcept {
         case CardType::DiLu: return "的卢";
         case CardType::JueYing: return "绝影";
         case CardType::ZhuaHuangFeiDian: return "爪黄飞电";
+        case CardType::HuoSha: return "火杀";
+        case CardType::LeiSha: return "雷杀";
+        case CardType::Jiu: return "酒";
+        case CardType::TieSuo: return "铁索连环";
+        case CardType::HuoGong: return "火攻";
+        case CardType::BingLiang: return "兵粮寸断";
+        case CardType::GuDingDao: return "古锭刀";
+        case CardType::ZhuQueFan: return "朱雀羽扇";
+        case CardType::TengJia: return "藤甲";
+        case CardType::BaiYinShiZi: return "白银狮子";
+        case CardType::HuaLiu: return "骅骝";
         case CardType::Count: break;
     }
     return "?";
@@ -140,6 +163,9 @@ inline CardCategory cardCategory(CardType t) noexcept {
         case CardType::Sha:
         case CardType::Shan:
         case CardType::Tao:
+        case CardType::HuoSha:
+        case CardType::LeiSha:
+        case CardType::Jiu:
             return CardCategory::Basic;
         case CardType::GuoHeChaiQiao:
         case CardType::ShunShouQianYang:
@@ -151,9 +177,12 @@ inline CardCategory cardCategory(CardType t) noexcept {
         case CardType::WuGuFengDeng:
         case CardType::JieDaoShaRen:
         case CardType::WuXieKeJi:
+        case CardType::TieSuo:
+        case CardType::HuoGong:
             return CardCategory::Trick;
         case CardType::LeBuSiShu:
         case CardType::ShanDian:
+        case CardType::BingLiang:
             return CardCategory::DelayedTrick;
         case CardType::ZhugeLianNu:
         case CardType::CiXiongShuangGuJian:
@@ -164,9 +193,13 @@ inline CardCategory cardCategory(CardType t) noexcept {
         case CardType::FangTianHuaJi:
         case CardType::QiLinGong:
         case CardType::HanBingJian:
+        case CardType::GuDingDao:
+        case CardType::ZhuQueFan:
             return CardCategory::Weapon;
         case CardType::BaGuaZhen:
         case CardType::RenWangDun:
+        case CardType::TengJia:
+        case CardType::BaiYinShiZi:
             return CardCategory::Armor;
         case CardType::ChiTu:
         case CardType::DaYuan:
@@ -175,6 +208,7 @@ inline CardCategory cardCategory(CardType t) noexcept {
         case CardType::DiLu:
         case CardType::JueYing:
         case CardType::ZhuaHuangFeiDian:
+        case CardType::HuaLiu:
             return CardCategory::DefensiveHorse;
         case CardType::Count:
             break;
@@ -219,6 +253,8 @@ inline int weaponRange(CardType t) noexcept {
         case CardType::GuanShiFu: return 3;
         case CardType::FangTianHuaJi: return 4;
         case CardType::QiLinGong: return 5;
+        case CardType::GuDingDao: return 2;
+        case CardType::ZhuQueFan: return 4;
         default: return 1;
     }
 }
@@ -257,6 +293,17 @@ inline const char* cardDescription(CardType t) noexcept {
         case CardType::DiLu: return "防御坐骑：其他角色计算与你的距离+1。";
         case CardType::JueYing: return "防御坐骑：其他角色计算与你的距离+1。";
         case CardType::ZhuaHuangFeiDian: return "防御坐骑：其他角色计算与你的距离+1。";
+        case CardType::HuoSha: return "火【杀】：造成火焰伤害的【杀】。";
+        case CardType::LeiSha: return "雷【杀】：造成雷电伤害的【杀】。";
+        case CardType::Jiu: return "出牌阶段使用：每回合限一次，本回合下一张【杀】伤害基数+1；或于濒死时使用，回复1点体力。";
+        case CardType::TieSuo: return "出牌阶段，对一至两名角色使用：目标横置或重置；此牌可重铸（置入弃牌堆并摸一张牌）。";
+        case CardType::HuoGong: return "对一名有手牌的角色使用：其展示一张手牌，你可以弃置一张与其花色相同的手牌，若如此做，对其造成1点火焰伤害。";
+        case CardType::BingLiang: return "距离1以内的一名其他角色判定：若结果不为梅花，其跳过摸牌阶段。";
+        case CardType::GuDingDao: return "攻击范围2。锁定技，你使用【杀】对目标造成伤害时，若其没有手牌，此伤害+1。";
+        case CardType::ZhuQueFan: return "攻击范围4。你可以将一张普通【杀】当火【杀】使用。";
+        case CardType::TengJia: return "锁定技，【南蛮入侵】、【万箭齐发】和普通【杀】对你无效；你受到火焰伤害时，此伤害+1。";
+        case CardType::BaiYinShiZi: return "锁定技，当你受到大于1点的伤害时，将伤害值改为1点；当你失去装备区里的白银狮子后，回复1点体力。";
+        case CardType::HuaLiu: return "防御坐骑：其他角色计算与你的距离+1。";
         case CardType::Count: break;
     }
     return "";
@@ -339,9 +386,17 @@ inline const char* phaseName(Phase p) noexcept {
 
 enum class TurnTimerMode : std::uint8_t { Unlimited = 0, Limited = 1 };
 
+// 牌库模式：军争 160 牌为默认；标准 108 牌保留用于回归 / 兼容。
+enum class DeckMode : std::uint8_t { Standard = 0, Military = 1 };
+
+inline const char* deckModeKey(DeckMode m) noexcept { return m == DeckMode::Military ? "military" : "standard"; }
+inline DeckMode deckModeFromKey(std::string_view key) noexcept { return key == "standard" ? DeckMode::Standard : DeckMode::Military; }
+inline int deckSizeForMode(DeckMode m) noexcept { return m == DeckMode::Military ? 160 : 108; }
+
 struct GameConfig {
     std::uint32_t seed = 20261227u;
     int playerCount = 5;
+    DeckMode deckMode = DeckMode::Military;  // 默认军争篇 160 牌；可选 Standard 108 牌
     int humanSeats = 1;            // 0 = all-AI spectacle, 1 = human controls seat 0 (the lord)
     std::string humanHero;         // empty = random hero for seat 0 (only used when humanSeats > 0)
     TurnTimerMode timerMode = TurnTimerMode::Unlimited;
@@ -359,6 +414,22 @@ inline const char* damageNatureName(DamageNature n) noexcept {
         case DamageNature::Thunder: return "雷电";
     }
     return "普通";
+}
+
+inline const char* damageNatureKey(DamageNature n) noexcept {
+    switch (n) {
+        case DamageNature::Normal: return "normal";
+        case DamageNature::Fire: return "fire";
+        case DamageNature::Thunder: return "thunder";
+    }
+    return "normal";
+}
+
+inline bool isShaType(CardType t) noexcept { return t == CardType::Sha || t == CardType::HuoSha || t == CardType::LeiSha; }
+inline DamageNature shaNature(CardType t) noexcept {
+    if (t == CardType::HuoSha) return DamageNature::Fire;
+    if (t == CardType::LeiSha) return DamageNature::Thunder;
+    return DamageNature::Normal;
 }
 
 }  // namespace sgs

@@ -34,6 +34,7 @@ enum class ResponseType : std::uint8_t {
     Discard,
     Arrange,
     EndPlay,
+    Recast,         // 重铸：将带重铸标识的手牌置入处理区/弃牌堆并摸一张牌（不视为使用）
 };
 
 struct ActionOption {
@@ -80,6 +81,7 @@ struct ActionRequest {
     std::vector<ActionOption> actions;  // every legal play for PlayAction
     std::vector<ActionOption> skills;   // usable active skill buttons in PlayAction
     std::vector<ActionOption> methods;  // special response methods (bagua / hujia / jijiang)
+    std::vector<int> recastable;        // PlayAction: hand card ids carrying the Recast keyword
 };
 
 struct ActionResponse {
@@ -111,6 +113,7 @@ struct PlayerView {
     int handCount = 0;
     bool alive = true;
     bool chained = false;  // reserved for ties (expansion)
+    bool drunk = false;    // 酒（使用方法Ⅰ）标记：本回合下一张【杀】伤害基数+1
     bool isCurrent = false;
     bool isLord = false;
     int attackRange = 1;

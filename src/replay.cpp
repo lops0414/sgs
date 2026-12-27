@@ -21,6 +21,7 @@ const char* responseTypeKey(ResponseType type) noexcept {
         case ResponseType::Discard: return "discard";
         case ResponseType::Arrange: return "arrange";
         case ResponseType::EndPlay: return "end_play";
+        case ResponseType::Recast: return "recast";
     }
     return "none";
 }
@@ -34,6 +35,7 @@ ResponseType responseTypeFromKey(std::string_view key) noexcept {
     if (key == "discard") return ResponseType::Discard;
     if (key == "arrange") return ResponseType::Arrange;
     if (key == "end_play") return ResponseType::EndPlay;
+    if (key == "recast") return ResponseType::Recast;
     return ResponseType::None;
 }
 
@@ -81,6 +83,7 @@ std::string serializeReplay(const ReplayData& replay) {
     root.set("playerCount", replay.playerCount);
     root.set("humanSeats", replay.humanSeats);
     root.set("humanHero", replay.humanHero);
+    root.set("deckMode", deckModeKey(replay.deckMode));
     root.set("timerMode", static_cast<int>(replay.timerMode));
     root.set("turnTimeMs", replay.turnTimeMs);
 
@@ -139,6 +142,7 @@ bool parseReplay(const std::string& jsonText, ReplayData& out, std::string& erro
     }
     data.humanSeats = root["humanSeats"].asInt32(1) > 0 ? 1 : 0;
     data.humanHero = root["humanHero"].asString();
+    data.deckMode = root["deckMode"].isString() ? deckModeFromKey(root["deckMode"].asString()) : DeckMode::Standard;
     const int tm = root["timerMode"].asInt32(0);
     data.timerMode = tm == 1 ? TurnTimerMode::Limited : TurnTimerMode::Unlimited;
     data.turnTimeMs = root["turnTimeMs"].asInt32(30000);
@@ -183,6 +187,7 @@ void captureReplayMeta(ReplayData& replay, const Engine& engine) {
     replay.playerCount = cfg.playerCount;
     replay.humanSeats = cfg.humanSeats;
     replay.humanHero = cfg.humanHero;
+    replay.deckMode = cfg.deckMode;
     replay.timerMode = cfg.timerMode;
     replay.turnTimeMs = cfg.turnTimeMs;
     replay.seats.clear();
@@ -206,6 +211,10 @@ void captureReplayMeta(ReplayData& replay, const Engine& engine) {
 bool verifyReplaySetup(const ReplayData& replay, const Engine& engine, std::string& error) {
     if (replay.playerCount != engine.playerCount()) {
         error = "replay playerCount does not match engine";
+        return false;
+    }
+    if (replay.deckMode != engine.config().deckMode) {
+        error = "replay deckMode does not match engine";
         return false;
     }
     if (!replay.seats.empty()) {
@@ -257,6 +266,8 @@ std::string snapshotDigest(const GameSnapshot& s) {
         appendInt(hash, p.hp);
         appendInt(hash, p.maxHp);
         appendInt(hash, p.alive ? 1 : 0);
+        appendInt(hash, p.chained ? 1 : 0);
+        appendInt(hash, p.drunk ? 1 : 0);
         appendInt(hash, p.handCount);
         for (const Card& c : p.hand) digestCard(hash, c);
         for (const Card& c : p.equips) digestCard(hash, c);
@@ -280,6 +291,7 @@ bool ReplayDriver::begin(const ReplayData& replay, std::string& error) {
     cfg.playerCount = replay.playerCount;
     cfg.humanSeats = replay.humanSeats;
     cfg.humanHero = replay.humanHero;
+    cfg.deckMode = replay.deckMode;
     cfg.timerMode = replay.timerMode;
     cfg.turnTimeMs = replay.turnTimeMs;
     for (const ReplaySeat& s : replay.seats) {
