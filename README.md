@@ -109,7 +109,7 @@ python -m http.server 8765 --bind 0.0.0.0
 
 ## 美术资源
 
-前端立绘与卡牌图使用本地无名杀资源映射：`web/asset_map.js` 维护引擎武将 ID 到 `web/assets/generals/<id>.jpg` 的映射，`scripts/sync_noname_assets.py` 可一键同步。第三方美术资源位于 `web/assets/`，按 `.gitignore` 约定不纳入 Git；仓库不包含受版权限制的原画文件。
+前端立绘与卡牌图使用本地无名杀资源映射：`web/asset_map.js` 维护引擎武将 ID 到 `web/assets/generals/<id>.jpg` 的映射，`scripts/sync_noname_assets.py` 可一键同步标准 25 将、风火林山 32 将立绘与卡牌图。属性杀不采用任何 CSS 染色滤镜：同步脚本将本地无名杀 `image/card/liehuo.png`（烈火）与 `image/card/tianlei.png`（天雷）独立水墨原图按原字节复制为 `web/assets/cards/sha_fire.png` / `sha_thunder.png`，前端严格按 `nature === 'fire' | 'thunder'` 取图。第三方美术资源位于 `web/assets/`，按 `.gitignore` 约定不纳入 Git；仓库不包含受版权限制的原画文件。
 
 ## Git 提交流程
 

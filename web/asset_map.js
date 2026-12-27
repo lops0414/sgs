@@ -48,8 +48,10 @@ export const GENERAL_ART = {
 export const CARD_ART = {
   // 基本牌
   '杀': 'sha',
-  '火杀': 'sha', // 无名杀中火杀/雷杀复用杀插画，前端用色调叠层区分
-  '雷杀': 'sha',
+  // 火杀 / 雷杀使用本地无名杀独立原图（同步脚本由 liehuo.png / tianlei.png 原样复制为语义化文件名），
+  // 真正按牌面属性取图，不再对普通【杀】插画做任何 CSS 滤镜染色。
+  '火杀': 'sha_fire',
+  '雷杀': 'sha_thunder',
   '闪': 'shan',
   '桃': 'tao',
   '酒': 'jiu',
@@ -108,6 +110,9 @@ export function cardArtKey(nameOrCard) {
   const name = typeof nameOrCard === 'string'
     ? nameOrCard
     : (nameOrCard && (nameOrCard.typeName || nameOrCard.name)) || '';
+  const nature = typeof nameOrCard === 'object' && nameOrCard ? nameOrCard.nature : '';
+  if (nature === 'fire') return 'sha_fire';
+  if (nature === 'thunder') return 'sha_thunder';
   return CARD_ART[name] || '';
 }
 

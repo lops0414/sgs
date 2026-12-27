@@ -2530,7 +2530,6 @@ button {
   transform: scale(1.06);
   transform-origin: center center;
   mix-blend-mode: multiply;
-  filter: saturate(1.02) contrast(1.06) brightness(1.02);
   pointer-events: none;
   user-select: none;
 }
@@ -4719,18 +4718,7 @@ textarea {
   user-select: none;
 }
 .state-badge.hidden { display: none; }
-.state-chain {
-  left: -6px;
-  color: #e3f7ff;
-  background: linear-gradient(135deg, #27516a, #0d1e29 72%);
-  border: 1px solid rgba(126, 199, 235, 0.9);
-  box-shadow: 0 0 9px rgba(95, 178, 225, 0.55), inset 0 0 6px rgba(150, 220, 255, 0.2);
-}
-.state-chain::before {
-  content: "⛓";
-  margin-right: 2px;
-  font-size: 9px;
-}
+.state-chain { display: none !important; }
 .state-drunk {
   left: 46px;
   color: #ffd9d2;
@@ -4743,16 +4731,159 @@ textarea {
   outline: 1.5px solid rgba(126, 199, 235, 0.75);
   outline-offset: -1.5px;
 }
-.sgs-card[data-nature="fire"] .card-art {
-  filter: sepia(0.35) saturate(1.45) hue-rotate(-18deg) brightness(1.04);
-}
-.sgs-card[data-nature="thunder"] .card-art {
-  filter: sepia(0.15) saturate(1.3) hue-rotate(160deg) brightness(0.98);
-}
+/* 属性杀不再使用任何 CSS 染色滤镜：火杀 / 雷杀直接加载独立原图，与普通手牌共用宣纸羽化 + multiply 融合样式。 */
 #btnRecast.ready {
   color: #fff0cf;
   border-color: rgba(216, 179, 106, 0.85);
   box-shadow: 0 0 10px rgba(216, 179, 106, 0.35);
+}
+
+/* ===========================================================================
+   阶段 2C · 铁索连环：横置实体锁链覆盖层、目标虚影预览与落锁/解链过渡
+   =========================================================================== */
+.seat-card > .seat-head,
+.seat-card > .seat-hp,
+.seat-card > .seat-equips,
+.seat-card > .seat-skills,
+.hero-card > .hero-top,
+.hero-card > .seat-hp,
+.hero-card > .self-skills {
+  position: relative;
+  z-index: 4;
+}
+.seat-card > .seat-role {
+  z-index: 4;
+}
+.chain-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.chain-layer {
+  position: absolute;
+  left: -10%;
+  width: 120%;
+  top: 50%;
+  opacity: 0;
+  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(0.9) scaleY(0.9);
+  transform-origin: center center;
+  transition: opacity 0.34s ease, transform 0.46s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+  pointer-events: none;
+}
+.chain-layer svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(0 3px 2.5px rgba(0, 0, 0, 0.78)) drop-shadow(0 0 2px rgba(185, 215, 232, 0.2));
+  pointer-events: none;
+}
+.chain-ghost svg,
+.chain-untie-ghost svg {
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.55));
+}
+.seat.chained .chain-solid,
+.hero-self.chained .chain-solid {
+  opacity: 1;
+  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1) scaleY(1);
+}
+.seat.chained.chain-lock-enter .chain-solid,
+.hero-self.chained.chain-lock-enter .chain-solid {
+  animation: chainLockIn 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.chain-ghost {
+  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1.02) scaleY(1.02);
+}
+.chain-untie-ghost {
+  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1.02) scaleY(1.02);
+}
+.seat.chain-preview .chain-ghost,
+.hero-self.chain-preview .chain-ghost {
+  opacity: 0.52;
+}
+.seat.chain-preview.chain-untie .chain-ghost,
+.hero-self.chain-preview.chain-untie .chain-ghost {
+  opacity: 0;
+}
+.seat.chain-preview.chain-untie .chain-untie-ghost,
+.hero-self.chain-preview.chain-untie .chain-untie-ghost {
+  opacity: 0.58;
+}
+.chain-caption {
+  position: absolute;
+  left: 50%;
+  top: 58%;
+  z-index: 4;
+  transform: translate3d(-50%, 4px, 0);
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(173, 211, 233, 0.72);
+  background: rgba(9, 14, 18, 0.82);
+  color: #e6f5ff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  pointer-events: none;
+}
+.chain-untie .chain-caption-untie {
+  border-color: rgba(238, 200, 132, 0.85);
+  background: rgba(28, 18, 9, 0.86);
+  color: #ffe8b8;
+}
+.seat.chain-preview:not(.chain-untie) .chain-caption-preview,
+.hero-self.chain-preview:not(.chain-untie) .chain-caption-preview,
+.seat.chain-preview.chain-untie .chain-caption-untie,
+.hero-self.chain-preview.chain-untie .chain-caption-untie {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0);
+}
+.chain-out-ghost {
+  position: fixed;
+  z-index: 70;
+  border-radius: 10px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.chain-out-ghost .chain-layer {
+  opacity: 1;
+  animation: chainFadeOut 0.46s ease forwards;
+}
+@keyframes chainLockIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -50%, 0) rotate(-17deg) scaleX(1.34) scaleY(0.74);
+  }
+  52% {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0) rotate(-8deg) scaleX(0.96) scaleY(1.05);
+  }
+  78% {
+    transform: translate3d(0, -50%, 0) rotate(-10.8deg) scaleX(1.015) scaleY(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1) scaleY(1);
+  }
+}
+@keyframes chainFadeOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -50%, 0) rotate(-7deg) scaleX(0.92) scaleY(0.96);
+  }
 }
 
 /* ===========================================================================

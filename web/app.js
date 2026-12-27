@@ -14,7 +14,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261228-exp2b';
+const ASSET_VERSION = '20261228-chain2c';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -98,6 +98,8 @@ const state = {
   skillEntries: [],
   eventQueue: [],
   lastEventAt: 0,
+  lastChainedSeats: {},
+  selfWasChained: false,
   aiTimer: 0,
   replayTimer: 0,
   humanDeadline: 0,
@@ -2188,6 +2190,7 @@ function seatHtml(p, snap, humanSeat) {
     <div class="seat-card">
       <img class="seat-art" alt="" draggable="false" loading="lazy">
       <div class="seat-scrim" aria-hidden="true"></div>
+      <div class="chain-overlay" aria-hidden="true">${chainOverlayInnerHtml('seat-' + p.seat)}</div>
       <div class="pile-badges">${pileBadgeSpans(p)}</div>
       <div class="seat-head">
         <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
@@ -2202,7 +2205,6 @@ function seatHtml(p, snap, humanSeat) {
     ${phaseChipHtml(p, snap)}
     ${judges ? `<div class="seat-judge-badges">${judges}</div>` : ''}
     <div class="seat-badges">${flags.join('')}</div>
-    ${p.alive && p.chained ? '<span class="state-badge state-chain" title="横置：受到属性伤害时将触发连环传导">横置</span>' : ''}
     ${p.alive && p.drunk ? '<span class="state-badge state-drunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
     ${p.turnedOver ? '<span class="state-badge state-flipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>' : ''}
     <span class="seat-flash" aria-hidden="true"></span>
@@ -2385,6 +2387,20 @@ function seatOptionList(pend) {
   return out;
 }
 
+// 铁索连环等“1~2 名任意存活角色（含自己）”的无序目标集合：
+// 引擎会枚举所有单目标与两两组合，但前端不能用有序前缀模板限制加选。
+function actionTargetInfo(list, sel) {
+  if (!list || !list.length) return null;
+  if (list.every((a) => a && a.cardTypeName === '铁索连环')) {
+    const allArr = Array.from(new Set(list.flatMap((a) => a.targetIds || []))).sort((a, b) => a - b);
+    const info = freeTargetInfo(allArr, 1, 2, sel);
+    info.tieSuo = true;
+    info.matched = list;
+    return info;
+  }
+  return buildTemplateTargetInfo(list.map((a) => a.targetIds || []), sel, list);
+}
+
 function targetInfo() {
   const pend = state.pending;
   const snap = state.snapshot;
@@ -2411,8 +2427,7 @@ function targetInfo() {
     if (sk.conversion) {
       const matched = currentMatchedActions();
       if (!matched.length) return inactive;
-      const templates = matched.map((a) => a.targetIds || []);
-      return buildTemplateTargetInfo(templates, sel, matched);
+      return actionTargetInfo(matched, sel);
     }
     const rc = skillCardCheck(sk);
     const minT = Math.max(0, Number(sk.minTargets) || 0);
@@ -2434,8 +2449,7 @@ function targetInfo() {
 
   const matched = matchingActions();
   if (!matched.length) return inactive;
-  const templates = matched.map((a) => a.targetIds || []);
-  return buildTemplateTargetInfo(templates, sel, matched);
+  return actionTargetInfo(matched, sel);
 }
 
 function currentSkillEntries() {
@@ -2706,14 +2720,78 @@ function initSeatLayoutObserver() {
   }
 }
 
-function createSeatEl(p, snap, humanSeat) {
+function chainSvgHtml(unique, variant) {
+  const palettes = {
+    solid: ['#1c2024', '#9aa4ab', '#f8fbfc', '#77828a', '#252a2e', '#b3bdc3', '#111417'],
+    ghost: ['#1a2e3a', '#89b7cf', '#e3f5ff', '#5f95b0', '#183343', '#9acbe0', '#0f202a'],
+    untie: ['#332415', '#d2a864', '#fff0c5', '#ad7f3a', '#33230f', '#ebc57d', '#211407'],
+  };
+  const stops = palettes[variant] || palettes.solid;
+  const gradientId = `${unique}-${variant}-steel`;
+  const grad = `<linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1">` +
+    stops.map((c, i) => `<stop offset="${Math.round((i / (stops.length - 1)) * 100)}%" stop-color="${c}"/>`).join('') +
+    '</linearGradient>';
+  const links = [];
+  for (let i = 0; i < 13; i += 1) {
+    const cx = 9 + i * 14.8;
+    const cy = 36 + Math.sin(i * 0.78) * 1.35;
+    const rot = i % 2 === 0 ? 24 : -24;
+    links.push(
+      `<g transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${rot})">` +
+        '<ellipse rx="10.4" ry="6.3" fill="none" stroke="#040608" stroke-opacity=".84" stroke-width="6.6"/>' +
+        `<ellipse rx="10.4" ry="6.3" fill="none" stroke="url(#${gradientId})" stroke-width="4"/>` +
+        '<ellipse rx="7.7" ry="3.45" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="1" stroke-dasharray="9 28" stroke-dashoffset="-2" transform="rotate(-12)"/>' +
+        '<circle cx="10.1" cy="0" r="1.15" fill="rgba(255,255,255,.42)"/>' +
+      '</g>'
+    );
+  }
+  return `<svg class="chain-svg" viewBox="0 0 196 72" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs>${grad}</defs><g class="chain-links">${links.join('')}</g></svg>`;
+}
+
+function chainOverlayInnerHtml(unique) {
+  return (
+    `<div class="chain-layer chain-solid" aria-hidden="true">${chainSvgHtml(unique, 'solid')}</div>` +
+    `<div class="chain-layer chain-ghost" aria-hidden="true">${chainSvgHtml(unique, 'ghost')}</div>` +
+    `<div class="chain-layer chain-untie-ghost" aria-hidden="true">${chainSvgHtml(unique, 'untie')}</div>` +
+    '<span class="chain-caption chain-caption-preview">铁索连环</span>' +
+    '<span class="chain-caption chain-caption-untie">解除连环</span>'
+  );
+}
+
+let chainGhostSeq = 0;
+function spawnChainFadeGhost(rect) {
+  if (!rect || !rect.width || !rect.height) return;
+  const el = document.createElement('div');
+  el.className = 'chain-out-ghost';
+  el.style.left = `${rect.left}px`;
+  el.style.top = `${rect.top}px`;
+  el.style.width = `${rect.width}px`;
+  el.style.height = `${rect.height}px`;
+  chainGhostSeq += 1;
+  el.innerHTML = `<div class="chain-layer chain-solid" aria-hidden="true">${chainSvgHtml(`out-${chainGhostSeq}`, 'solid')}</div>`;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 520);
+}
+
+function ensureSelfChainOverlay() {
+  const overlay = $('selfChainOverlay');
+  if (overlay && overlay.dataset.ready !== '1') {
+    overlay.innerHTML = chainOverlayInnerHtml('self');
+    overlay.dataset.ready = '1';
+  }
+}
+
+function createSeatEl(p, snap, humanSeat, wasChained = false) {
   const el = document.createElement('div');
   el.className = 'seat';
   el.dataset.seat = String(p.seat);
   if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current', 'is-active-turn');
   if (!p.alive) el.classList.add('dead');
   if (p.alive && p.hp <= 1) el.classList.add('low-hp');
-  if (p.alive && p.chained) el.classList.add('chained');
+  if (p.alive && p.chained) {
+    el.classList.add('chained');
+    if (!wasChained) el.classList.add('chain-lock-enter');
+  }
   if (p.alive && p.drunk) el.classList.add('drunk');
   if (p.turnedOver) el.classList.add('turned-over');
   const artUrl = generalArtUrl(p.generalId);
@@ -2750,6 +2828,15 @@ function renderSeats() {
   const leftZone = $('seatLeft');
   const rightZone = $('seatRight');
   if (!layer || !topZone || !leftZone || !rightZone) return;
+  const oldChainRects = [];
+  document.querySelectorAll('#seats .seat.chained').forEach((el) => {
+    const card = el.querySelector('.seat-card');
+    const seat = Number(el.dataset.seat);
+    if (!card || !Number.isInteger(seat)) return;
+    const r = card.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) oldChainRects.push({ seat, left: r.left, top: r.top, width: r.width, height: r.height });
+  });
+  const prevChained = Object.assign({}, state.lastChainedSeats || {});
   topZone.innerHTML = '';
   topZone.removeAttribute('data-count');
   leftZone.innerHTML = '';
@@ -2764,6 +2851,8 @@ function renderSeats() {
     topZone.style.marginLeft = '';
     topZone.style.justifySelf = '';
     topZone.style.gridColumn = '';
+    for (const old of oldChainRects) spawnChainFadeGhost(old);
+    state.lastChainedSeats = {};
     return;
   }
   const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : -1;
@@ -2777,12 +2866,20 @@ function renderSeats() {
   const rightList = plan.right ? others.slice(others.length - plan.right) : [];
   const topList = others.slice(plan.left, others.length - plan.right);
   const place = (list, zone) => {
-    for (const p of list) zone.appendChild(createSeatEl(p, snap, humanSeat));
+    for (const p of list) zone.appendChild(createSeatEl(p, snap, humanSeat, Boolean(prevChained[p.seat])));
   };
   place(leftList, leftZone);
   place(topList, topZone);
   place(rightList, rightZone);
   topZone.dataset.count = String(topList.length);
+  const newChained = {};
+  for (const p of snap.players || []) {
+    if (p && p.alive && p.chained) newChained[p.seat] = true;
+  }
+  for (const old of oldChainRects) {
+    if (!newChained[old.seat]) spawnChainFadeGhost(old);
+  }
+  state.lastChainedSeats = newChained;
   applySeatSizing(others.length);
   scheduleSeatLayout();
   syncSeatTargets();
@@ -2921,6 +3018,7 @@ function renderSelfZone() {
 function renderSelfHero() {
   const host = $('selfHero');
   if (!host) return;
+  ensureSelfChainOverlay();
   const snap = state.snapshot;
   const humanSeat = snap && snap.humanSeat >= 0 ? snap.humanSeat : -1;
   const p = snap && humanSeat >= 0 ? snap.players[humanSeat] : null;
@@ -2928,7 +3026,8 @@ function renderSelfHero() {
   if (!p) {
     host.classList.add('empty', 'no-art');
     host.removeAttribute('data-seat');
-    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn', 'chained', 'drunk', 'turned-over');
+    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn', 'chained', 'drunk', 'turned-over', 'chain-lock-enter', 'chain-preview', 'chain-untie');
+    state.selfWasChained = false;
     if ($('selfChain')) $('selfChain').classList.add('hidden');
     if ($('selfDrunk')) $('selfDrunk').classList.add('hidden');
     if ($('selfFlipped')) $('selfFlipped').classList.add('hidden');
@@ -2958,7 +3057,12 @@ function renderSelfHero() {
   host.classList.toggle('is-active-turn', isActiveTurn);
   host.classList.toggle('dead', !p.alive);
   host.classList.toggle('low-hp', Boolean(p.alive && p.hp <= 1));
-  host.classList.toggle('chained', Boolean(p.alive && p.chained));
+  const nowSelfChained = Boolean(p.alive && p.chained);
+  const wasSelfChained = Boolean(state.selfWasChained);
+  host.classList.toggle('chained', nowSelfChained);
+  if (nowSelfChained && !wasSelfChained) host.classList.add('chain-lock-enter');
+  else if (!nowSelfChained) host.classList.remove('chain-lock-enter');
+  state.selfWasChained = nowSelfChained;
   host.classList.toggle('drunk', Boolean(p.alive && p.drunk));
   host.classList.toggle('turned-over', Boolean(p.alive && p.turnedOver));
   if ($('selfChain')) $('selfChain').classList.toggle('hidden', !(p.alive && p.chained));
@@ -3024,6 +3128,7 @@ function renderSelfHero() {
 
 function syncSeatTargets() {
   const info = targetInfo();
+  const snap = state.snapshot;
   const selected = new Set(state.selectedTargets);
   const candidates = new Set(info.active ? info.candidates : []);
   const all = info.active ? info.all : null;
@@ -3032,7 +3137,7 @@ function syncSeatTargets() {
     if (!el.dataset.seat) return;
     const seat = Number(el.dataset.seat);
     const isHero = el.id === 'selfHero';
-    el.classList.remove('target-selectable', 'target-selected', 'target-dimmed');
+    el.classList.remove('target-selectable', 'target-selected', 'target-dimmed', 'chain-preview', 'chain-untie');
     const mark = el.querySelector('.target-check');
     if (mark) mark.textContent = '';
     if (!info.active || !all) return;
@@ -3044,6 +3149,11 @@ function syncSeatTargets() {
     const canClick = isSel || candidates.has(seat);
     el.classList.toggle('target-selectable', canClick);
     el.classList.toggle('target-selected', isSel);
+    if (info.tieSuo && isSel) {
+      el.classList.add('chain-preview');
+      const sp = snap && snap.players ? snap.players[seat] : null;
+      if (sp && sp.alive && sp.chained) el.classList.add('chain-untie');
+    }
     if (mark && isSel) mark.textContent = multi ? String(state.selectedTargets.indexOf(seat) + 1) : '✓';
     if (isHero && canClick) el.setAttribute('aria-label', `我的角色 ${el.title || ''}（可点击选择为目标）`);
   });
@@ -4262,7 +4372,7 @@ function renderActions() {
       const cancelEnabled = hasSelection();
       const recastIds = Array.isArray(pend.recastable) ? pend.recastable : [];
       const canRecast =
-        !state.armedSkill && state.selectedCards.length === 1 && recastIds.includes(state.selectedCards[0]);
+        state.selectedCards.length === 1 && recastIds.includes(state.selectedCards[0]);
 
       if (state.armedSkill) {
         const sk = state.armedSkill;
@@ -4315,9 +4425,7 @@ function renderActions() {
         }
       }
       if (canRecast) {
-        hint = confirmEnabled
-          ? '点击【确认】使用【铁索连环】，或直接点击【重铸】将其置入弃牌堆并摸一张牌'
-          : '选择 1~2 名角色后点击【确认】使用【铁索连环】；或直接点击【重铸】置入弃牌堆并摸一张牌（不视为使用锦囊）';
+        hint = `已选 ${state.selectedTargets.length}/2 名目标，点【确认】使用，或点【重铸】摸 1 张牌`;
       }
       updateActionFloat({
         confirmShow: true,
@@ -4780,7 +4888,7 @@ function onSeatClick(seat) {
   if (!isSel && !info.candidates.includes(seat)) return;
 
   if (isSel) {
-    sel.splice(idx);
+    sel.splice(idx, 1);
   } else {
     if (sel.length >= info.max) sel.length = 0;
     sel.push(seat);
@@ -4954,7 +5062,7 @@ function onCancel() {
 function onRecast() {
   const pend = state.pending;
   if (!pend || !isHumanPending()) return;
-  if (pend.kind !== 'play_action' || state.armedSkill) return;
+  if (pend.kind !== 'play_action') return;
   const recastable = Array.isArray(pend.recastable) ? pend.recastable : [];
   if (state.selectedCards.length !== 1) return;
   const cardId = state.selectedCards[0];

@@ -6,8 +6,9 @@
     python scripts/sync_noname_assets.py [--src D:/todo/noname.full] [--out web/assets]
 
 仅复制：
-  * 标准版 25 名武将立绘 -> web/assets/generals/<engine general id>.jpg
+  * 标准版 25 名 + 风火林山 32 名扩展武将立绘 -> web/assets/generals/<engine general id>.jpg
   * 标准版 + 军争篇卡牌图 -> web/assets/cards/<noname card key>.png
+  * 火杀 / 雷杀独立水墨原图（本地无名杀 liehuo.png / tianlei.png 原样复制为 sha_fire.png / sha_thunder.png）
   * 古风牌桌背景 -> web/assets/bg/table_bg.jpg（含备选 table_bg_alt.jpg）
 
 文件命名与引擎的 general.id / 牌名映射（web/asset_map.js）一一对应，
@@ -49,10 +50,43 @@ GENERALS = {
     "huatuo": "huatuo",
     "lvbu": "lvbu",
     "diaochan": "diaochan",
+    # ---- 风火林山扩展武将（local noname 立绘文件名与 engine id 的映射） ----
+    "xiahouyuan": "re_xiahouyuan",
+    "caoren": "old_caoren",
+    "huangzhong": "re_huangzhong",
+    "weiyan": "re_weiyan",
+    "xiaoqiao": "xiaoqiao",
+    "zhoutai": "old_zhoutai",
+    "zhangjiao": "sp_zhangjiao",
+    "yuji": "re_yuji",
+    "dianwei": "dianwei",
+    "xunyu": "xunyu",
+    "wolong": "sp_zhugeliang",
+    "pangtong": "pangtong",
+    "taishici": "taishici",
+    "pangde": "re_pangde",
+    "yuanshao": "re_yuanshao",
+    "yanliangwenchou": "yanwen",
+    "xuhuang": "re_xuhuang",
+    "caopi": "caopi",
+    "menghuo": "menghuo",
+    "zhurong": "zhurong",
+    "sunjian": "sunjian",
+    "lusu": "re_lusu",
+    "dongzhuo": "dongzhuo",
+    "jiaxu": "jiaxu",
+    "zhanghe": "zhanghe",
+    "dengai": "dengai",
+    "jiangwei": "jiangwei",
+    "liushan": "liushan",
+    "sunce": "sunce",
+    "zhangzhaozhanghong": "zhangzhang",
+    "zuoci": "zuoci",
+    "caiwenji": "caiwenji",
 }
 
 # 无名杀 image/card 下的卡牌键名（标准版 + 军争篇）。
-# 火杀 / 雷杀在无名杀中复用 sha.png（前端用色彩叠层区分）。
+# 属性杀不在这里复用 sha.png：见下方 ELEMENTAL_CARD_ART（本地无名杀独立水墨原图）。
 CARD_KEYS = [
     # 基本牌
     "sha", "shan", "tao", "jiu",
@@ -70,6 +104,15 @@ CARD_KEYS = [
     # 装备牌：-1 马
     "dilu", "jueying", "zhuahuang",
 ]
+
+# 本地无名杀 image/card 下没有名为 sha_fire/sha_thunder 的文件；
+# liehuo.png（烈火）与 tianlei.png（天雷）是本地无名杀中与 sha.png 同规格的独立卡牌插画。
+# 这里按原字节复制为前端语义化文件名，web/app.js 依卡牌 nature === "fire"/"thunder" 精确加载，
+# 不做任何染色滤镜、不重绘。
+ELEMENTAL_CARD_ART = {
+    "sha_fire": "liehuo",
+    "sha_thunder": "tianlei",
+}
 
 # 无名杀 image/background 下的古风暗调桌面背景：
 #   table_bg.jpg     —— 主牌桌纹理（ol_bg：青铜古纹，经暗角压边后不抢眼）
@@ -140,6 +183,18 @@ def main() -> int:
         else:
             kept += 1
 
+    # 属性杀独立原图：本地无名杀源文件按原字节复制为语义化文件名
+    for out_key, src_stem in ELEMENTAL_CARD_ART.items():
+        src = find_source(src_card, src_stem)
+        if not src:
+            missing.append(f"card/{src_stem}.*  (for {out_key})")
+            continue
+        dst = out_root / "cards" / f"{out_key}{src.suffix.lower()}"
+        if copy_if_needed(src, dst):
+            copied += 1
+        else:
+            kept += 1
+
     # 牌桌背景：复制到 web/assets/bg/，前端缺失时自动降级为深青墨径向渐变
     src_bg = src_root / "image" / "background"
     bg_copied = 0
@@ -155,7 +210,7 @@ def main() -> int:
         else:
             kept += 1
 
-    print(f"[sync] generals target={len(GENERALS)}  cards target={len(CARD_KEYS)}  bg target={len(BACKGROUNDS)} (new bg={bg_copied})")
+    print(f"[sync] generals target={len(GENERALS)}  cards target={len(CARD_KEYS)}  elemental target={len(ELEMENTAL_CARD_ART)}  bg target={len(BACKGROUNDS)} (new bg={bg_copied})")
     print(f"[sync] copied={copied} unchanged={kept} missing={len(missing)}")
     print(f"[sync] output: {out_root}")
     if missing:
