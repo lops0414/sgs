@@ -9,3 +9,6 @@ build-wasm/
 .DS_Store
 node_modules/
 .workbuddy/
+
+# 无名杀第三方美术资源（由 scripts/sync_noname_assets.py 一键同步，不入库）
+web/assets/

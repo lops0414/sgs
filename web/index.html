@@ -93,28 +93,57 @@
             </div>
           </div>
 
-          <div class="context-bar hidden" id="contextBar">
-            <div class="context-actions" id="contextActions"></div>
-          </div>
-
-          <div class="hand-zone">
-            <aside class="skill-bar" id="skillBar" aria-label="武将技能">
-              <span class="skill-bar-label">技能</span>
-              <div class="skill-list" id="skillList"></div>
-            </aside>
-
-            <div class="action-zone" id="actionZone">
-              <div class="float-hint hidden" id="floatHint" role="status" aria-live="polite"></div>
-              <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
-                <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
-                <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
-                <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
+          <div class="dock-grid" id="dockGrid">
+            <!-- 左下：本人装备区 / 判定区 -->
+            <section class="self-zone" id="selfZone" aria-label="我的装备与判定区">
+              <div class="zone-block">
+                <span class="zone-label">装备</span>
+                <div class="equip-grid" id="selfEquips"></div>
               </div>
-            </div>
+              <div class="zone-block">
+                <span class="zone-label">判定</span>
+                <div class="self-judge-list" id="selfJudges"></div>
+              </div>
+            </section>
 
-            <div class="hand-area">
-              <div class="hand" id="hand"></div>
-            </div>
+            <!-- 中下：手牌区 + 浮动操作栏 + 阶段提示 -->
+            <section class="hand-zone" id="handZone" aria-label="手牌">
+              <div class="context-bar hidden" id="contextBar">
+                <div class="context-actions" id="contextActions"></div>
+              </div>
+              <div class="action-zone" id="actionZone">
+                <div class="float-hint hidden" id="floatHint" role="status" aria-live="polite"></div>
+                <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
+                  <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
+                  <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
+                  <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
+                </div>
+              </div>
+              <div class="hand-area">
+                <div class="hand" id="hand"></div>
+              </div>
+            </section>
+
+            <!-- 右下：本人角色框（立绘 + 身份/势力/血条/手牌数/范围 + 内嵌技能按钮） -->
+            <section class="hero-self" id="selfHero" aria-label="我的角色">
+              <div class="seat-card hero-card">
+                <img class="seat-art hero-art" id="selfArt" alt="" draggable="false">
+                <div class="seat-scrim hero-scrim" aria-hidden="true"></div>
+                <div class="hero-top">
+                  <span class="kingdom" id="selfKingdom"></span>
+                  <span class="seat-name self-name" id="selfName"></span>
+                  <span class="seat-role" id="selfRole"></span>
+                </div>
+                <div class="seat-hp hero-hp" id="selfHp"></div>
+                <div class="seat-stats hero-stats" id="selfStats"></div>
+                <div class="self-skills">
+                  <div class="skill-list" id="skillList"></div>
+                </div>
+              </div>
+              <div class="self-float-layer" id="selfFloatLayer" aria-hidden="true"></div>
+              <span class="seat-flash" aria-hidden="true"></span>
+              <span class="target-check" aria-hidden="true"></span>
+            </section>
           </div>
         </footer>
       </div>

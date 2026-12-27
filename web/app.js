@@ -9,6 +9,8 @@
 //     transform / opacity，配合 CSS 合成层保持 60fps。
 // ============================================================================
 
+import { generalArtUrl, cardArtUrl } from './asset_map.js';
+
 const $ = (id) => document.getElementById(id);
 
 const CATEGORY_KEYS = ['Basic', 'Trick', 'DelayedTrick', 'Weapon', 'Armor', 'OffensiveHorse', 'DefensiveHorse'];
@@ -446,6 +448,27 @@ function bindUi() {
     if (!btn) return;
     onSkillSlotClick(btn.dataset.skillId || '');
   });
+  // 右下角本人角色框：点击可把本人选为目标（桃 / 青囊 / 结姻等自选目标技能）；
+  // 立绘加载失败时降级为精简暗金卡片样式（no-art）。
+  const selfHeroEl = $('selfHero');
+  if (selfHeroEl) {
+    selfHeroEl.addEventListener('click', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('.skill-slot')) return;
+      const snap = state.snapshot;
+      if (snap && snap.humanSeat >= 0) onSeatClick(snap.humanSeat);
+    });
+  }
+  const selfArtEl = $('selfArt');
+  if (selfArtEl) {
+    selfArtEl.addEventListener('error', () => {
+      selfArtEl.dataset.failed = '1';
+      if (selfHeroEl) selfHeroEl.classList.add('no-art');
+    });
+    selfArtEl.addEventListener('load', () => {
+      delete selfArtEl.dataset.failed;
+      if (selfHeroEl) selfHeroEl.classList.remove('no-art');
+    });
+  }
   bindSkillTooltip();
 
   $('btnBootRetry').addEventListener('click', () => {
@@ -868,15 +891,28 @@ function appendFeed(ev) {
   updateFeedCount();
 }
 
+// 椭圆牌桌只摆放除本人以外的角色：按座次相对本人依次分布在左、上、右侧。
+// 本人（rel === 0）固定渲染在底部控制区右下角的角色框内。
 function layoutFor(snap, seat) {
   const n = snap.playerCount || 1;
   const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : 0;
   const rel = ((seat - humanSeat) % n + n) % n;
-  if (rel === 0) return { x: 50, y: 80 };
-  const angle = ((90 + (rel * 360) / n) * Math.PI) / 180;
-  const rx = n <= 4 ? 33 : 37;
-  const ry = 31;
-  return { x: 50 + rx * Math.cos(angle), y: 50 + ry * Math.sin(angle) };
+  const others = Math.max(1, n - 1);
+  if (rel === 0) return { x: 86, y: 96 };
+  const idx = rel - 1;
+  const angle = others <= 1 ? 90 : 180 - (180 * idx) / (others - 1);
+  const rad = (angle * Math.PI) / 180;
+  const rx = n <= 4 ? 37 : 39;
+  const ry = n <= 4 ? 33 : 36;
+  return { x: 50 + rx * Math.cos(rad), y: 48 - ry * Math.sin(rad) };
+}
+
+// 查找某座位对应的 DOM（其他角色在牌桌 #seats，本人在右下角 #selfHero）。
+function seatElFor(seat) {
+  const snap = state.snapshot;
+  if (snap && snap.humanSeat >= 0 && seat === snap.humanSeat) return $('selfHero');
+  const layer = $('seats');
+  return layer ? layer.querySelector(`.seat[data-seat="${seat}"]`) : null;
 }
 
 function applyEvent(ev) {
@@ -932,13 +968,17 @@ function applyEvent(ev) {
 function spawnFloat(seat, text, cls) {
   const snap = state.snapshot;
   if (!snap || seat < 0 || seat >= snap.playerCount) return;
-  const pos = layoutFor(snap, seat);
+  const isHuman = snap.humanSeat >= 0 && seat === snap.humanSeat;
+  // 本人角色框位于底部控制区，不属于牌桌浮层，因此使用框内独立浮层。
+  const host = isHuman ? $('selfFloatLayer') : $('floatLayer');
+  if (!host) return;
+  const pos = isHuman ? { x: 50, y: 34 } : layoutFor(snap, seat);
   const el = document.createElement('div');
   el.className = 'float-num ' + (cls || 'info');
   el.textContent = text;
   el.style.left = `${pos.x}%`;
   el.style.top = `${pos.y}%`;
-  $('floatLayer').appendChild(el);
+  host.appendChild(el);
   const anim = el.animate(
     [
       { transform: 'translate(-50%,-50%) scale(0.78)', opacity: 0 },
@@ -954,9 +994,9 @@ function spawnFloat(seat, text, cls) {
 }
 
 function hitSeat(seat) {
-  const seatEl = $('seats').querySelector(`.seat[data-seat="${seat}"]`);
+  const seatEl = seatElFor(seat);
   if (!seatEl) return;
-  const card = seatEl.querySelector('.seat-card');
+  const card = seatEl.classList.contains('seat-card') ? seatEl : seatEl.querySelector('.seat-card');
   if (card) {
     if (card.getAnimations) {
       card.getAnimations().forEach((a) => {
@@ -1026,10 +1066,16 @@ function spawnPlayedCard(ev) {
   const typeName = ev.cardTypeName || (info && info.typeName) || '牌';
   const isRed = info ? info.suit === 1 || info.suit === 3 : false;
 
+  const artUrl = cardArtUrl(typeName) || (info ? cardArtUrl(info.typeName || '') : '');
   const el = document.createElement('div');
-  el.className = `card played-card ${isRed ? 'red' : 'black'}`;
+  el.className = `card played-card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
   if (info) el.dataset.category = CATEGORY_KEYS[info.category] || 'Basic';
   el.innerHTML = `
+    ${
+      artUrl
+        ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"></span>`
+        : ''
+    }
     <span class="card-corner">
       <span class="card-rank">${esc(info ? info.rankName : '')}</span>
       <span class="card-suit">${esc(info ? info.suitSymbol : '')}</span>
@@ -1038,6 +1084,8 @@ function spawnPlayedCard(ev) {
     <span class="card-type-hint">${esc(ev.skillId ? '转化' : (info && info.categoryName) || '牌')}</span>
   `;
   el.title = ev.text || typeName;
+  const art = el.querySelector('.card-art');
+  if (art) art.addEventListener('error', () => el.classList.add('art-missing'));
   layer.appendChild(el);
 
   const w = el.offsetWidth || 72;
@@ -1045,8 +1093,7 @@ function spawnPlayedCard(ev) {
 
   let srcCx = layerRect.width / 2;
   let srcCy = layerRect.height * 0.72;
-  const seatEl =
-    ev.player >= 0 ? $('seats').querySelector(`.seat[data-seat="${ev.player}"]`) : null;
+  const seatEl = ev.player >= 0 ? seatElFor(ev.player) : null;
   if (seatEl) {
     const sr = seatEl.getBoundingClientRect();
     srcCx = sr.left + sr.width / 2 - layerRect.left;
@@ -1120,19 +1167,21 @@ function spawnPlayedCard(ev) {
 function spawnSkillCallout(seat, name) {
   const snap = state.snapshot;
   if (!snap || seat < 0 || seat >= snap.playerCount) return;
-  const layer = $('floatLayer');
-  if (!layer) return;
-  const seatEl = $('seats').querySelector(`.seat[data-seat="${seat}"]`);
+  const isHuman = snap.humanSeat >= 0 && seat === snap.humanSeat;
+  // 其他角色浮层挂在牌桌；本人角色框在底部控制区，使用框内浮层（向上溢出显示）。
+  const host = isHuman ? $('selfFloatLayer') : $('floatLayer');
+  if (!host) return;
+  const seatEl = seatElFor(seat);
   let x;
   let y;
   if (seatEl) {
-    const lr = layer.getBoundingClientRect();
+    const lr = host.getBoundingClientRect();
     const sr = seatEl.getBoundingClientRect();
     x = sr.left + sr.width / 2 - lr.left;
     y = sr.top - lr.top - 6;
   } else {
     const pos = layoutFor(snap, seat);
-    const lr = layer.getBoundingClientRect();
+    const lr = host.getBoundingClientRect();
     x = (lr.width * pos.x) / 100;
     y = (lr.height * pos.y) / 100 - 40;
   }
@@ -1141,7 +1190,7 @@ function spawnSkillCallout(seat, name) {
   el.textContent = `【${name || '技能'}】`;
   el.style.left = `${x}px`;
   el.style.top = `${y}px`;
-  layer.appendChild(el);
+  host.appendChild(el);
   const anim = el.animate(
     [
       { transform: 'translate3d(-50%, -50%, 0) translate3d(0, 10px, 0) scale(0.86)', opacity: 0 },
@@ -1184,6 +1233,8 @@ function showBanner(text) {
 function renderAll() {
   renderStatus();
   renderSeats();
+  renderSelfZone();
+  renderSelfHero();
   renderCenter();
   renderSkillBar();
   renderHand();
@@ -1263,6 +1314,8 @@ function seatHtml(p, snap, humanSeat) {
 
   return `
     <div class="seat-card">
+      <img class="seat-art" alt="" draggable="false" loading="lazy">
+      <div class="seat-scrim" aria-hidden="true"></div>
       <div class="seat-head">
         <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
         <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
@@ -1553,25 +1606,46 @@ function renderSkillBar() {
 // 渲染：座位、中央、手牌、提示、操作栏
 // ---------------------------------------------------------------------------
 
+const EQUIP_SLOTS = [
+  { key: 'weapon', label: '武器', cats: [3] },
+  { key: 'armor', label: '防具', cats: [4] },
+  { key: 'horsePlus', label: '+1 马', cats: [6] },
+  { key: 'horseMinus', label: '-1 马', cats: [5] },
+];
+
 function renderSeats() {
   const layer = $('seats');
   const snap = state.snapshot;
   layer.innerHTML = '';
   if (!snap) return;
-  const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : 0;
+  const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : -1;
 
   for (const p of snap.players) {
+    // 本人固定在底部控制区右下角角色框，椭圆牌桌仅渲染其他角色。
+    if (p.seat === humanSeat) continue;
     const pos = layoutFor(snap, p.seat);
     const el = document.createElement('div');
     el.className = 'seat';
     el.dataset.seat = String(p.seat);
-    if (p.seat === snap.humanSeat) el.classList.add('human');
     if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current');
     if (!p.alive) el.classList.add('dead');
     if (p.alive && p.hp <= 1) el.classList.add('low-hp');
+    const artUrl = generalArtUrl(p.generalId);
+    if (!artUrl) el.classList.add('no-art');
     el.style.setProperty('--x', `${pos.x.toFixed(2)}%`);
     el.style.setProperty('--y', `${pos.y.toFixed(2)}%`);
     el.innerHTML = seatHtml(p, snap, humanSeat);
+    const art = el.querySelector('.seat-art');
+    if (art) {
+      if (artUrl) {
+        art.src = artUrl;
+        art.addEventListener('error', () => {
+          el.classList.add('no-art');
+        });
+      } else {
+        el.classList.add('no-art');
+      }
+    }
     el.addEventListener('click', (ev) => {
       if (ev.target && ev.target.closest && ev.target.closest('.skill-chip')) return;
       onSeatClick(p.seat);
@@ -1581,14 +1655,124 @@ function renderSeats() {
   syncSeatTargets();
 }
 
+// 左下角：本人装备区（武器/防具/+1马/-1马）与判定区（乐/兵/闪电等）
+function renderSelfZone() {
+  const equipsEl = $('selfEquips');
+  const judgesEl = $('selfJudges');
+  if (!equipsEl || !judgesEl) return;
+  const snap = state.snapshot;
+  const p = snap && snap.humanSeat >= 0 ? snap.players[snap.humanSeat] : null;
+  if (!p) {
+    equipsEl.innerHTML = EQUIP_SLOTS.map(
+      (slot) =>
+        `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`
+    ).join('');
+    judgesEl.innerHTML = '<span class="zone-empty">—</span>';
+    return;
+  }
+  const equips = p.equips || [];
+  equipsEl.innerHTML = EQUIP_SLOTS.map((slot) => {
+    const card = equips.find((c) => slot.cats.includes(Number(c.category)));
+    if (!card) {
+      return `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`;
+    }
+    const label = `${card.typeName || ''} ${card.suitSymbol || ''}${card.rankName || ''}`.trim();
+    return (
+      `<div class="self-equip filled ${slot.key}" title="${esc(card.label || label)}">` +
+      `<span class="slot-label">${slot.label}</span>` +
+      `<span class="slot-card">${esc(card.typeName || '')}</span>` +
+      `<span class="slot-meta">${esc(card.suitSymbol || '')}${esc(card.rankName || '')}</span>` +
+      `</div>`
+    );
+  }).join('');
+  const judges = p.judgeZone || [];
+  judgesEl.innerHTML = judges.length
+    ? judges
+        .map(
+          (c) =>
+            `<span class="judge-card" title="${esc(c.label || c.typeName)}">${esc(c.typeName || '')} ${esc(c.suitSymbol || '')}${esc(c.rankName || '')}</span>`
+        )
+        .join('')
+    : '<span class="zone-empty">无</span>';
+}
+
+// 右下角：本人角色框（大尺寸立绘 + 势力/身份/血条/手牌数/攻击范围 + 内嵌技能按钮）
+function renderSelfHero() {
+  const host = $('selfHero');
+  if (!host) return;
+  const snap = state.snapshot;
+  const humanSeat = snap && snap.humanSeat >= 0 ? snap.humanSeat : -1;
+  const p = snap && humanSeat >= 0 ? snap.players[humanSeat] : null;
+  const art = $('selfArt');
+  if (!p) {
+    host.classList.add('empty', 'no-art');
+    host.removeAttribute('data-seat');
+    host.classList.remove('current', 'dead', 'low-hp');
+    if (art) art.removeAttribute('src');
+    $('selfKingdom').className = 'kingdom';
+    $('selfKingdom').textContent = '';
+    $('selfName').textContent = '未上阵';
+    $('selfRole').className = 'seat-role unknown';
+    $('selfRole').textContent = '—';
+    $('selfHp').innerHTML = '';
+    $('selfStats').innerHTML = '';
+    return;
+  }
+  host.classList.remove('empty');
+  host.dataset.seat = String(p.seat);
+  host.classList.toggle('current', Boolean(p.isCurrent && p.alive && !snap.finished));
+  host.classList.toggle('dead', !p.alive);
+  host.classList.toggle('low-hp', Boolean(p.alive && p.hp <= 1));
+  host.classList.remove('human');
+  host.title = `${p.generalName || ''} · ${p.title || ''}`;
+
+  const kg = KINGDOM_CLASS[p.kingdom] || 'kg-qun';
+  const kgEl = $('selfKingdom');
+  kgEl.className = `kingdom ${kg}`;
+  kgEl.textContent = p.kingdomName || '';
+  $('selfName').textContent = p.generalName || '';
+  const roleEl = $('selfRole');
+  roleEl.className = `seat-role ${ROLE_CLASS[p.role] || ''}`;
+  roleEl.textContent = p.roleName || '未知';
+
+  const pips = [];
+  for (let i = 0; i < p.maxHp; i += 1) {
+    pips.push(`<span class="pip${i < p.hp ? '' : ' lost'}"></span>`);
+  }
+  $('selfHp').innerHTML = `${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>`;
+
+  const stats = [`<span class="badge hand">手牌 ${p.handCount}</span>`];
+  if (p.alive) stats.push(`<span class="badge">范围 ${p.attackRange}</span>`);
+  if (p.isCurrent && p.alive && !snap.finished) stats.push('<span class="seat-flag">当前回合</span>');
+  if (!p.alive) stats.push('<span class="seat-flag dead-flag">阵亡</span>');
+  $('selfStats').innerHTML = stats.join('');
+
+  if (art) {
+    const url = generalArtUrl(p.generalId);
+    if (url) {
+      if (art.dataset.src !== url) {
+        art.dataset.src = url;
+        art.src = url;
+      }
+      if (art.complete && art.naturalWidth === 0 && art.dataset.failed === '1') host.classList.add('no-art');
+      else if (art.dataset.failed !== '1') host.classList.remove('no-art');
+    } else {
+      host.classList.add('no-art');
+      art.removeAttribute('src');
+    }
+  }
+}
+
 function syncSeatTargets() {
   const info = targetInfo();
   const selected = new Set(state.selectedTargets);
   const candidates = new Set(info.active ? info.candidates : []);
   const all = info.active ? info.all : null;
   const multi = info.active && info.max > 1;
-  document.querySelectorAll('#seats .seat').forEach((el) => {
+  document.querySelectorAll('#seats .seat, #selfHero').forEach((el) => {
+    if (!el.dataset.seat) return;
     const seat = Number(el.dataset.seat);
+    const isHero = el.id === 'selfHero';
     el.classList.remove('target-selectable', 'target-selected', 'target-dimmed');
     const mark = el.querySelector('.target-check');
     if (mark) mark.textContent = '';
@@ -1602,6 +1786,7 @@ function syncSeatTargets() {
     el.classList.toggle('target-selectable', canClick);
     el.classList.toggle('target-selected', isSel);
     if (mark && isSel) mark.textContent = multi ? String(state.selectedTargets.indexOf(seat) + 1) : '✓';
+    if (isHero && canClick) el.setAttribute('aria-label', `我的角色 ${el.title || ''}（可点击选择为目标）`);
   });
 }
 
@@ -1699,7 +1884,8 @@ function makeCardEl(card, opts) {
   const btn = document.createElement('button');
   btn.type = 'button';
   const isRed = card.suit === 1 || card.suit === 3;
-  btn.className = 'card ' + (isRed ? 'red' : 'black');
+  const artUrl = cardArtUrl(card);
+  btn.className = `card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
   btn.dataset.id = String(card.id);
   btn.dataset.category = CATEGORY_KEYS[card.category] || 'Basic';
   if (opts && opts.selected) btn.classList.add('selected');
@@ -1709,6 +1895,11 @@ function makeCardEl(card, opts) {
   btn.title = `${card.label || card.typeName} ${card.desc || ''}`;
 
   btn.innerHTML = `
+    ${
+      artUrl
+        ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false" loading="lazy"></span>`
+        : ''
+    }
     <span class="card-corner">
       <span class="card-rank">${esc(card.rankName)}</span>
       <span class="card-suit">${esc(card.suitSymbol)}</span>
@@ -1717,6 +1908,8 @@ function makeCardEl(card, opts) {
     <span class="card-type-hint">${esc(card.categoryName)}</span>
     ${orderIdx ? `<span class="card-order">${orderIdx}</span>` : ''}
   `;
+  const art = btn.querySelector('.card-art');
+  if (art) art.addEventListener('error', () => btn.classList.add('art-missing'));
   return btn;
 }
 
@@ -1828,10 +2021,10 @@ function renderPrompt() {
   if (pend.kind === 'play_action' && isHuman) {
     extra = state.armedSkill
       ? `已选择【${state.armedSkill.skillName || skillShortName(state.armedSkill)}】：完成选牌/目标后点击【确认】。`
-      : '点击手牌或技能按钮，再在牌桌上点选目标，最后点击【确认】。';
+      : '点击手牌或右下角技能按钮，再在牌桌或本人角色框点选目标，最后点击【确认】。';
   }
   if (pend.kind === 'choose_target' && isHuman) {
-    extra = '在牌桌上点击目标角色，再次点击可取消，选好后点击【确认】。';
+    extra = '在牌桌或其他角色、本人角色框上点击目标，再次点击可取消，选好后点击【确认】。';
   }
   if (!isHuman) extra = `${extra}（AI 正在决策）`.trim();
   if (pend.kind === 'arrange_top' && isHuman) {
@@ -1902,7 +2095,7 @@ function targetProgressHint(info, pname) {
     return `已选择目标：${namesText}${extra} · 点击【确认】`;
   }
   if (selCount === 0) {
-    return info.min <= 1 ? '请在牌桌上点击 1 名目标' : `请在牌桌上依次点击 ${info.min} 名目标`;
+    return info.min <= 1 ? '请点击 1 名目标（牌桌或本人角色框）' : `请依次点击 ${info.min} 名目标（牌桌或本人角色框）`;
   }
   const remain = Math.max(0, info.min - selCount);
   if (remain > 0) return `还需选择 ${remain} 名目标（已选 ${selCount}/${info.max}）`;
@@ -1970,7 +2163,7 @@ function renderActions() {
           confirmEnabled = true;
         }
       } else if (!state.selectedCards.length) {
-        hint = '点击手牌选择要使用的牌，或点击左侧技能按钮';
+        hint = '点击手牌选择要使用的牌，或点击右下角技能按钮';
       } else if (!matched.length) {
         hint = '该牌当前无法使用';
       } else if (info.active) {
@@ -2338,7 +2531,7 @@ function onConfirm() {
       return;
     }
     if (info.active && !info.complete) {
-      showToast(`请在牌桌上选择 ${info.min === info.max ? info.min : `${info.min}~${info.max}`} 名目标`, 'error');
+      showToast(`请在牌桌或本人角色框选择 ${info.min === info.max ? info.min : `${info.min}~${info.max}`} 名目标`, 'error');
       return;
     }
     if (sk.conversion) {
@@ -2378,7 +2571,7 @@ function onConfirm() {
       }
       const info = targetInfo();
       if (info.active && !info.complete) {
-        showToast(`请在牌桌上选择 ${info.min === info.max ? info.min : `${info.min}~${info.max}`} 名目标`, 'error');
+        showToast(`请在牌桌或本人角色框选择 ${info.min === info.max ? info.min : `${info.min}~${info.max}`} 名目标`, 'error');
         return;
       }
       const act = matchActionFromList(matched, state.selectedTargets);
@@ -2431,7 +2624,7 @@ function onConfirm() {
       const info = targetInfo();
       if (!info.active || !info.complete) {
         const minT = Math.max(1, Number(pend.minTargets) || 1);
-        showToast(`请在牌桌上选择 ${minT} 名目标`, 'error');
+        showToast(`请在牌桌或本人角色框选择 ${minT} 名目标`, 'error');
         return;
       }
       advance({ type: 'choose', targetIds: [...state.selectedTargets] });
