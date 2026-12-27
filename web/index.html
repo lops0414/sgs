@@ -21,9 +21,6 @@
 
       <div class="status-bar" id="statusBar">
         <span class="status-chip" id="statusMode">等待开始</span>
-        <span class="status-text" id="statusTurn">尚未开局</span>
-        <span class="status-text dim" id="statusPhase"></span>
-        <span class="status-text dim" id="statusPile"></span>
       </div>
 
       <div class="top-actions">
@@ -39,29 +36,30 @@
           <section class="table" id="table" aria-label="牌桌">
             <div class="table-halo"></div>
 
+            <!-- 牌桌右上角精简状态胶囊：牌堆剩余 / 回合数 / 当前行动武将与阶段 -->
+            <div class="table-hud" id="tableHud" role="status" aria-live="off">
+              <div class="hud-deck" id="hudDeckWrap" title="牌堆剩余">
+                <span class="hud-deck-icon" aria-hidden="true"></span>
+                <span class="hud-deck-label">牌堆</span>
+                <strong class="hud-deck-num" id="hudDeck">0</strong>
+              </div>
+              <span class="hud-divider" aria-hidden="true"></span>
+              <div class="hud-info">
+                <span class="hud-round" id="hudRound">等待开局</span>
+                <span class="hud-actor" id="hudActor"></span>
+                <span class="hud-phase" id="hudPhase"></span>
+              </div>
+            </div>
+
             <div class="seats" id="seats"></div>
             <div class="float-layer" id="floatLayer"></div>
             <div class="play-fly-layer" id="playFlyLayer" aria-hidden="true"></div>
 
-            <div class="table-center">
-              <div class="center-banner hidden" id="centerBanner"></div>
-              <div class="center-info">
-                <div class="turn-line" id="centerTurn">等待开局</div>
-                <div class="phase-line" id="centerPhase"></div>
-                <div class="piles">
-                  <div class="pile deck" title="牌堆剩余">
-                    <span class="pile-label">牌堆</span>
-                    <strong id="pileDeck">0</strong>
-                  </div>
-                  <div class="pile discard" title="弃牌堆">
-                    <span class="pile-label">弃牌</span>
-                    <strong id="pileDiscard">0</strong>
-                    <span class="pile-preview" id="pilePreview"></span>
-                  </div>
-                </div>
-                <div class="revealed-row" id="revealedRow"></div>
-                <div class="table-cards-row" id="tableCardsRow"></div>
-              </div>
+            <!-- 牌桌正中央 100% 留空：仅承载出牌飞入 / 停留 / 渐隐与展示牌行 -->
+            <div class="center-banner hidden" id="centerBanner"></div>
+            <div class="table-reveal" id="tableReveal">
+              <div class="revealed-row" id="revealedRow"></div>
+              <div class="table-cards-row" id="tableCardsRow"></div>
             </div>
 
             <div class="replay-bar hidden" id="replayBar">
@@ -94,17 +92,14 @@
           </div>
 
           <div class="dock-grid" id="dockGrid">
-            <!-- 左下：本人装备区 / 判定区 -->
-            <section class="self-zone" id="selfZone" aria-label="我的装备与判定区">
-              <div class="zone-block">
+            <!-- 左下：本人判定区（独立悬浮，仅有延时锦囊时显示）+ 装备区（纯 4 行装备槽） -->
+            <div class="self-left" id="selfLeft">
+              <div class="judge-bar hidden" id="selfJudges" aria-label="我的判定区"></div>
+              <section class="self-zone" id="selfZone" aria-label="我的装备区">
                 <span class="zone-label">装备</span>
-                <div class="equip-grid" id="selfEquips"></div>
-              </div>
-              <div class="zone-block">
-                <span class="zone-label">判定</span>
-                <div class="self-judge-list" id="selfJudges"></div>
-              </div>
-            </section>
+                <div class="equip-list" id="selfEquips"></div>
+              </section>
+            </div>
 
             <!-- 中下：手牌区 + 浮动操作栏 + 阶段提示 -->
             <section class="hand-zone" id="handZone" aria-label="手牌">

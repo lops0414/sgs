@@ -374,7 +374,6 @@ async function initModuleAndGame() {
 function showBootModal(err) {
   const detail = err && err.message ? err.message : String(err || '未知错误');
   $('statusMode').textContent = '模块未就绪';
-  $('statusTurn').textContent = '未找到可用的 WASM 构建产物';
   $('bootText').textContent =
     `加载 web/sgs_wasm.js 失败：${detail}。请先安装 Emscripten（emsdk），并在项目根目录执行下面的命令生成 WASM 目标，然后通过 HTTP 服务器打开本页面。`;
   $('bootCode').textContent =
@@ -902,8 +901,9 @@ function layoutFor(snap, seat) {
   const idx = rel - 1;
   const angle = others <= 1 ? 90 : 180 - (180 * idx) / (others - 1);
   const rad = (angle * Math.PI) / 180;
+  // 竖版武将牌较高：收敛纵向椭圆半径，保证顶部座位完整落在牌桌内
   const rx = n <= 4 ? 37 : 39;
-  const ry = n <= 4 ? 33 : 36;
+  const ry = 28;
   return { x: 50 + rx * Math.cos(rad), y: 48 - ry * Math.sin(rad) };
 }
 
@@ -1106,8 +1106,9 @@ function spawnPlayedCard(ev) {
 
   const slotDx = slot * Math.min(w * 0.68, 62);
   const slotDy = Math.abs(slot) * 5;
+  // 牌桌正中央作为纯粹出牌展示区（略低于正中，避开顶部座位的下缘）
   const dstCx = layerRect.width / 2 + slotDx;
-  const dstCy = layerRect.height * 0.42 + slotDy;
+  const dstCy = layerRect.height * 0.54 + slotDy;
   const fromX = srcCx - w / 2;
   const fromY = srcCy - h / 2;
   const toX = dstCx - w / 2;
@@ -1129,12 +1130,23 @@ function spawnPlayedCard(ev) {
     }
     el.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(1)`;
     el.style.opacity = '1';
+    // 渐隐时向牌桌右上角牌堆图标方向轻微收拢，表现“进入弃牌堆”。
+    let outX = toX;
+    let outY = toY;
+    const deckIcon = document.querySelector('#hudDeckWrap .hud-deck-icon');
+    if (deckIcon) {
+      const dr = deckIcon.getBoundingClientRect();
+      const dcx = dr.left + dr.width / 2 - layerRect.left;
+      const dcy = dr.top + dr.height / 2 - layerRect.top;
+      outX = toX + (dcx - dstCx) * 0.3;
+      outY = toY + (dcy - dstCy) * 0.3;
+    }
     const out = el.animate(
       [
         { transform: `translate3d(${toX}px, ${toY}px, 0) scale(1)`, opacity: 1 },
-        { transform: `translate3d(${toX}px, ${toY}px, 0) scale(0.85)`, opacity: 0 },
+        { transform: `translate3d(${outX}px, ${outY}px, 0) scale(0.82)`, opacity: 0 },
       ],
-      { duration: 300, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
+      { duration: 320, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
     );
     const done = () => {
       release();
@@ -1259,24 +1271,39 @@ function renderStatus() {
     chip.classList.add('mode-live');
   }
 
+  const deckEl = $('hudDeck');
+  const roundEl = $('hudRound');
+  const actorEl = $('hudActor');
+  const phaseEl = $('hudPhase');
+  if (!deckEl || !roundEl || !actorEl || !phaseEl) return;
+
   if (state.replay.active) {
-    $('statusTurn').textContent = `回放：第 ${state.replay.cursor} / ${state.replay.total} 步`;
-    $('statusPhase').textContent = '';
-    $('statusPile').textContent = '';
+    const rs = state.snapshot;
+    deckEl.textContent = String(rs ? rs.deckCount : 0);
+    roundEl.textContent = `回放 ${state.replay.cursor}/${state.replay.total}`;
+    const cur = rs && rs.players ? rs.players[rs.currentPlayer] : null;
+    actorEl.textContent = cur ? cur.generalName : '';
+    phaseEl.textContent = rs ? (rs.finished ? '回放结束' : rs.phaseName || '') : '';
     return;
   }
   if (!snap) {
-    $('statusTurn').textContent = '尚未开局';
-    $('statusPhase').textContent = '';
-    $('statusPile').textContent = '';
+    deckEl.textContent = '0';
+    roundEl.textContent = '等待开局';
+    actorEl.textContent = '';
+    phaseEl.textContent = '';
+    return;
+  }
+  deckEl.textContent = String(snap.deckCount ?? 0);
+  if (snap.finished) {
+    roundEl.textContent = '对局结束';
+    actorEl.textContent = snap.winnerText || '';
+    phaseEl.textContent = '';
     return;
   }
   const cur = snap.players && snap.players[snap.currentPlayer];
-  $('statusTurn').textContent = snap.finished
-    ? snap.winnerText || '对局结束'
-    : `第 ${snap.turnNumber} 回合 · ${cur ? cur.generalName : '—'}${cur && cur.isLord ? '（主公）' : ''}`;
-  $('statusPhase').textContent = snap.finished ? '' : snap.phaseName || '';
-  $('statusPile').textContent = `牌堆 ${snap.deckCount} / 弃牌 ${snap.discardCount}`;
+  roundEl.textContent = `第 ${snap.turnNumber} 回合`;
+  actorEl.textContent = cur ? `${cur.generalName}${cur.isLord ? '（主公）' : ''}` : '';
+  phaseEl.textContent = snap.phaseName || '';
 }
 
 function roleText(p, snap, humanSeat) {
@@ -1284,6 +1311,35 @@ function roleText(p, snap, humanSeat) {
     return `<span class="seat-role ${ROLE_CLASS[p.role] || ''}">${esc(p.roleName)}</span>`;
   }
   return '<span class="seat-role unknown">未知</span>';
+}
+
+// 判定区独立徽章：延时锦囊以圆形小图标（乐 / 兵 / 电）悬浮展示，悬停显示完整花色点数与牌名。
+function judgeBadgeChar(typeName) {
+  const t = String(typeName || '');
+  if (t.includes('乐')) return '乐';
+  if (t.includes('兵')) return '兵';
+  if (t.includes('闪电') || t === '电') return '电';
+  return t ? t.slice(0, 1) : '判';
+}
+
+function judgeBadgeKind(typeName) {
+  const t = String(typeName || '');
+  if (t.includes('乐')) return 'le';
+  if (t.includes('兵')) return 'bing';
+  if (t.includes('闪电') || t === '电') return 'dian';
+  return 'other';
+}
+
+function judgeBadgeHtml(c) {
+  const name = c.typeName || '判定牌';
+  const title = `${name} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
+  const desc = c.label && c.label !== title ? c.label : `延时锦囊 · ${title}`;
+  const kind = judgeBadgeKind(name);
+  return (
+    `<span class="judge-badge ${kind}" tabindex="0" role="img"` +
+    ` data-tip-title="${esc(title)}" data-tip-desc="${esc(desc)}"` +
+    ` aria-label="${esc(title)}">${esc(judgeBadgeChar(name))}</span>`
+  );
 }
 
 function seatHtml(p, snap, humanSeat) {
@@ -1295,12 +1351,11 @@ function seatHtml(p, snap, humanSeat) {
   const equips = (p.equips || [])
     .map((c) => {
       const cat = c.category === 4 ? 'armor' : c.category >= 5 ? 'horse' : 'weapon';
-      return `<span class="equip-chip ${cat}" title="${esc(c.label)}">${esc(c.typeName)}${esc(c.suitSymbol)}${esc(c.rankName)}</span>`;
+      const label = `${c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
+      return `<span class="equip-chip ${cat}" title="${esc(c.label || label)}">${esc(c.typeName || '')}</span>`;
     })
     .join('');
-  const judges = (p.judgeZone || [])
-    .map((c) => `<span class="judge-chip" title="${esc(c.label)}">${esc(c.typeName)}${esc(c.suitSymbol)}${esc(c.rankName)}</span>`)
-    .join('');
+  const judges = (p.judgeZone || []).map((c) => judgeBadgeHtml(c)).join('');
   const skills = (p.skillNames || [])
     .map((n, i) => {
       const sid = (p.skillIds || [])[i] || '';
@@ -1326,10 +1381,10 @@ function seatHtml(p, snap, humanSeat) {
         <span class="badge hand">手牌 ${p.handCount}</span>
         ${p.alive ? `<span class="badge">范围 ${p.attackRange}</span>` : ''}
       </div>
-      ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
-      ${judges ? `<div class="seat-judge">${judges}</div>` : ''}
       ${skills ? `<div class="seat-skills">${skills}</div>` : ''}
+      ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
     </div>
+    ${judges ? `<div class="seat-judge-badges">${judges}</div>` : ''}
     <div class="seat-badges">${flags.join('')}</div>
     <span class="seat-flash" aria-hidden="true"></span>
     <span class="target-check" aria-hidden="true"></span>`;
@@ -1647,19 +1702,34 @@ function renderSeats() {
       }
     }
     el.addEventListener('click', (ev) => {
-      if (ev.target && ev.target.closest && ev.target.closest('.skill-chip')) return;
+      if (ev.target && ev.target.closest && ev.target.closest('.skill-chip, .judge-badge')) return;
       onSeatClick(p.seat);
     });
     layer.appendChild(el);
+    // 以牌桌实际可用区域钳制座位中心，确保竖版武将牌（含选中放大）不越出牌桌
+    const tw = layer.clientWidth;
+    const th = layer.clientHeight;
+    if (tw && th) {
+      const hw = el.offsetWidth / 2 + 10;
+      const hh = el.offsetHeight / 2 + 10;
+      const minX = (hw / tw) * 100;
+      const maxX = 100 - minX;
+      const minY = (hh / th) * 100;
+      const maxY = 100 - minY;
+      const sx = Math.min(maxX, Math.max(minX, pos.x));
+      const sy = Math.min(maxY, Math.max(minY, pos.y));
+      el.style.setProperty('--x', `${sx.toFixed(2)}%`);
+      el.style.setProperty('--y', `${sy.toFixed(2)}%`);
+    }
   }
   syncSeatTargets();
 }
 
-// 左下角：本人装备区（武器/防具/+1马/-1马）与判定区（乐/兵/闪电等）
+// 左下角：本人装备区（纯 4 行：武器/防具/+1马/-1马）与独立判定区（乐/兵/闪电徽章）
 function renderSelfZone() {
   const equipsEl = $('selfEquips');
-  const judgesEl = $('selfJudges');
-  if (!equipsEl || !judgesEl) return;
+  const judgeEl = $('selfJudges');
+  if (!equipsEl) return;
   const snap = state.snapshot;
   const p = snap && snap.humanSeat >= 0 ? snap.players[snap.humanSeat] : null;
   if (!p) {
@@ -1667,7 +1737,10 @@ function renderSelfZone() {
       (slot) =>
         `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`
     ).join('');
-    judgesEl.innerHTML = '<span class="zone-empty">—</span>';
+    if (judgeEl) {
+      judgeEl.innerHTML = '';
+      judgeEl.classList.add('hidden');
+    }
     return;
   }
   const equips = p.equips || [];
@@ -1685,15 +1758,17 @@ function renderSelfZone() {
       `</div>`
     );
   }).join('');
-  const judges = p.judgeZone || [];
-  judgesEl.innerHTML = judges.length
-    ? judges
-        .map(
-          (c) =>
-            `<span class="judge-card" title="${esc(c.label || c.typeName)}">${esc(c.typeName || '')} ${esc(c.suitSymbol || '')}${esc(c.rankName || '')}</span>`
-        )
-        .join('')
-    : '<span class="zone-empty">无</span>';
+  // 判定区完全独立于装备区：有延时锦囊时显示独立图标徽章，无判定牌时整体隐藏。
+  if (judgeEl) {
+    const judges = p.judgeZone || [];
+    if (judges.length) {
+      judgeEl.innerHTML = judges.map((c) => judgeBadgeHtml(c)).join('');
+      judgeEl.classList.remove('hidden');
+    } else {
+      judgeEl.innerHTML = '';
+      judgeEl.classList.add('hidden');
+    }
+  }
 }
 
 // 右下角：本人角色框（大尺寸立绘 + 势力/身份/血条/手牌数/攻击范围 + 内嵌技能按钮）
@@ -1792,43 +1867,21 @@ function syncSeatTargets() {
 
 function renderCenter() {
   const snap = state.snapshot;
-  const turnEl = $('centerTurn');
-  const phaseEl = $('centerPhase');
+  const revealedEl = $('revealedRow');
+  const tableEl = $('tableCardsRow');
+  if (!revealedEl || !tableEl) return;
   if (!snap) {
-    turnEl.textContent = '等待开局';
-    phaseEl.textContent = '';
-    $('pileDeck').textContent = '0';
-    $('pileDiscard').textContent = '0';
-    $('pilePreview').innerHTML = '';
-    $('revealedRow').innerHTML = '';
-    $('tableCardsRow').innerHTML = '';
+    revealedEl.innerHTML = '';
+    tableEl.innerHTML = '';
     return;
   }
-  const cur = snap.players && snap.players[snap.currentPlayer];
-  if (state.replay.active) {
-    turnEl.textContent = `回放 · 第 ${snap.turnNumber} 回合`;
-    phaseEl.textContent = snap.finished ? '回放结束' : `${cur ? cur.generalName : ''} · ${snap.phaseName}`;
-  } else if (snap.finished) {
-    turnEl.textContent = '对局结束';
-    phaseEl.textContent = snap.winnerText || '';
-  } else {
-    turnEl.textContent = cur ? `${cur.generalName} 的回合` : '—';
-    phaseEl.textContent = `第 ${snap.turnNumber} 回合 · ${snap.phaseName}`;
-  }
-  $('pileDeck').textContent = String(snap.deckCount);
-  $('pileDiscard').textContent = String(snap.discardCount);
-  const preview = (snap.discardTop || [])
-    .slice(-3)
-    .map((c) => `<span class="mini-card${c.suit === 1 || c.suit === 3 ? ' red' : ''}">${esc(c.typeName)}</span>`)
-    .join('');
-  $('pilePreview').innerHTML = preview;
-  $('revealedRow').innerHTML = (snap.revealedCards || [])
+  revealedEl.innerHTML = (snap.revealedCards || [])
     .map(
       (c) =>
         `<span class="mini-card${c.suit === 1 || c.suit === 3 ? ' red' : ''}">${esc(c.suitSymbol)}${esc(c.rankName)}${esc(c.typeName)}</span>`
     )
     .join('');
-  $('tableCardsRow').innerHTML = (snap.tableCards || [])
+  tableEl.innerHTML = (snap.tableCards || [])
     .map(
       (c) =>
         `<span class="mini-card${c.suit === 1 || c.suit === 3 ? ' red' : ''}">${esc(c.suitSymbol)}${esc(c.rankName)}${esc(c.typeName)}</span>`
@@ -2790,7 +2843,6 @@ function updateReplayControls() {
   $('replayProgress').textContent = `${state.replay.cursor} / ${state.replay.total}`;
   $('btnReplayPause').textContent = state.replay.paused ? '继续' : '暂停';
   $('btnReplayStep').disabled = false;
-  $('statusTurn').textContent = `回放：第 ${state.replay.cursor} / ${state.replay.total} 步`;
 }
 
 function scheduleReplayStep() {
