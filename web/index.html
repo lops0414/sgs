@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>三国杀 · 规则引擎</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">杀</span>
+        <div class="brand-text">
+          <strong>三国杀</strong>
+          <span>规则引擎 · 阶段一</span>
+        </div>
+      </div>
+
+      <div class="status-bar" id="statusBar">
+        <span class="status-chip" id="statusMode">等待开始</span>
+        <span class="status-text" id="statusTurn">尚未开局</span>
+        <span class="status-text dim" id="statusPhase"></span>
+        <span class="status-text dim" id="statusPile"></span>
+      </div>
+
+      <div class="top-actions">
+        <button id="btnReplayPanel" class="btn ghost" type="button">录像</button>
+        <button id="btnSettings" class="btn ghost" type="button">设置</button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <section class="table" id="table" aria-label="牌桌">
+        <div class="table-halo"></div>
+
+        <div class="seats" id="seats"></div>
+        <div class="float-layer" id="floatLayer"></div>
+
+        <div class="table-center">
+          <div class="center-banner hidden" id="centerBanner"></div>
+          <div class="center-info">
+            <div class="turn-line" id="centerTurn">等待开局</div>
+            <div class="phase-line" id="centerPhase"></div>
+            <div class="piles">
+              <div class="pile deck" title="牌堆剩余">
+                <span class="pile-label">牌堆</span>
+                <strong id="pileDeck">0</strong>
+              </div>
+              <div class="pile discard" title="弃牌堆">
+                <span class="pile-label">弃牌</span>
+                <strong id="pileDiscard">0</strong>
+                <span class="pile-preview" id="pilePreview"></span>
+              </div>
+            </div>
+            <div class="revealed-row" id="revealedRow"></div>
+            <div class="table-cards-row" id="tableCardsRow"></div>
+          </div>
+        </div>
+
+        <aside class="event-feed" id="eventFeed" aria-live="polite"></aside>
+
+        <div class="replay-bar hidden" id="replayBar">
+          <span class="replay-tag">回放</span>
+          <button class="btn tiny" id="btnReplayPause" type="button">暂停</button>
+          <button class="btn tiny" id="btnReplayStep" type="button">单步</button>
+          <label class="replay-speed">倍速
+            <select id="replaySpeedSel">
+              <option value="0.5">0.5x</option>
+              <option value="1" selected>1x</option>
+              <option value="2">2x</option>
+              <option value="4">4x</option>
+            </select>
+          </label>
+          <span class="replay-progress" id="replayProgress">0 / 0</span>
+          <button class="btn tiny danger" id="btnReplayExit" type="button">退出回放</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="dock">
+      <div class="prompt-bar" id="promptBar">
+        <div class="prompt-main">
+          <span class="prompt-title" id="promptTitle"></span>
+          <span class="prompt-text" id="promptText"></span>
+        </div>
+        <div class="timer-track hidden" id="timerTrack">
+          <div class="timer-fill" id="timerFill"></div>
+        </div>
+      </div>
+
+      <div class="hand-area">
+        <div class="hand" id="hand"></div>
+      </div>
+
+      <div class="action-bar">
+        <div class="action-group" id="actionButtons"></div>
+        <div class="action-group right" id="systemButtons">
+          <button class="btn" id="btnClearSel" type="button">取消选择</button>
+          <button class="btn" id="btnPass" type="button">放弃</button>
+          <button class="btn primary" id="btnConfirm" type="button">确定</button>
+          <button class="btn primary" id="btnEndPlay" type="button">结束出牌</button>
+        </div>
+      </div>
+    </footer>
+
+    <!-- 设置面板 -->
+    <div class="modal hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-card">
+        <h2 id="settingsTitle">对局设置</h2>
+        <div class="form-grid">
+          <label class="field">
+            <span>玩家人数</span>
+            <select id="setPlayers"></select>
+          </label>
+          <label class="field">
+            <span>随机种子</span>
+            <span class="row">
+              <input id="setSeed" type="number" min="0" step="1" value="20261227">
+              <button class="btn tiny" id="btnDice" type="button">随机</button>
+            </span>
+          </label>
+          <label class="field">
+            <span>我的武将</span>
+            <select id="setHero"></select>
+          </label>
+          <div class="hero-info" id="heroInfo"></div>
+          <label class="field check">
+            <input id="setTimerLimited" type="checkbox">
+            <span>启用回合限时（超时后按默认操作自动继续，引擎本身从不阻塞）</span>
+          </label>
+          <label class="field">
+            <span>每回合限时（秒）</span>
+            <input id="setTimerSeconds" type="number" min="5" max="300" step="1" value="30">
+          </label>
+          <label class="field">
+            <span>AI 行动间隔 <em id="aiDelayVal">400 ms</em></span>
+            <input id="setAiDelay" type="range" min="0" max="1500" step="50" value="400">
+          </label>
+          <label class="field">
+            <span>事件播报节奏</span>
+            <select id="setLiveSpeed">
+              <option value="1">标准</option>
+              <option value="2">较快</option>
+              <option value="4">极快</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">可复现性：同一随机种子 + 同一份操作日志必然得到完全相同的终局快照；录像里保存了种子、座位、身份与全部响应。</p>
+        <div class="modal-actions">
+          <button class="btn primary" id="btnStartGame" type="button">开始新对局</button>
+          <button class="btn" id="btnCloseSettings" type="button">返回</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 录像面板 -->
+    <div class="modal hidden" id="replayModal" role="dialog" aria-modal="true" aria-labelledby="replayTitle">
+      <div class="modal-card">
+        <h2 id="replayTitle">录像 · Event Sourcing</h2>
+        <p class="hint">导出保存当前对局的种子、武将座位、身份与全部操作日志。导入时会重新建局并校验座位，通过后逐条重放；支持倍速、暂停与单步。</p>
+        <div class="replay-actions">
+          <button class="btn primary" id="btnExportReplay" type="button">导出当前录像</button>
+          <label class="btn file-btn">
+            选择录像文件
+            <input id="fileReplay" type="file" accept=".json,application/json" hidden>
+          </label>
+        </div>
+        <textarea id="replayText" rows="6" placeholder="也可以在这里粘贴录像 JSON，然后点击“开始回放”"></textarea>
+        <div class="modal-actions">
+          <button class="btn primary" id="btnStartReplay" type="button">开始回放</button>
+          <button class="btn" id="btnCloseReplay" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 终局面板 -->
+    <div class="modal hidden" id="gameOverModal" role="dialog" aria-modal="true" aria-labelledby="goTitle">
+      <div class="modal-card narrow">
+        <h2 id="goTitle">对局结束</h2>
+        <p class="go-text" id="goText"></p>
+        <div class="modal-actions">
+          <button class="btn primary" id="btnGoNew" type="button">再来一局</button>
+          <button class="btn" id="btnGoExport" type="button">导出录像</button>
+          <button class="btn" id="btnGoClose" type="button">查看牌桌</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 模块未就绪提示 -->
+    <div class="modal hidden" id="bootModal" role="alertdialog" aria-modal="true" aria-labelledby="bootTitle">
+      <div class="modal-card">
+        <h2 id="bootTitle">WASM 模块尚未就绪</h2>
+        <p id="bootText" class="boot-text"></p>
+        <pre class="boot-code" id="bootCode"></pre>
+        <div class="modal-actions">
+          <button class="btn primary" id="btnBootRetry" type="button">重试加载</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast-layer" id="toastLayer" aria-live="assertive"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
