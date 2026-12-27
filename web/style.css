@@ -36,8 +36,9 @@
   --seat-w: clamp(115px, 10vw, 148px);
   --table-card-w: clamp(64px, 5.7vw, 82px);
   --equip-w: clamp(140px, 15vw, 200px);
-  --self-w: clamp(170px, 16vw, 214px);
   --table-edge-gap: clamp(12px, 1.6vh, 18px);
+  /* 唯一武将牌宽高比：牌桌 .seat-card 与右下角本人框 #selfHero 共用，右栏宽度由高度驱动 */
+  --hero-aspect: 3 / 4;
   --hand-lift: -14px;
   --dock-gap: clamp(6px, 1vw, 14px);
   /* 派生尺寸：全部由上方核心变量计算，组件内禁止再硬编码尺寸 */
@@ -651,7 +652,7 @@ button {
   justify-content: flex-end;
   gap: 3px;
   width: 100%;
-  aspect-ratio: 3 / 4;
+  aspect-ratio: var(--hero-aspect);
   padding: clamp(4px, 0.55vw, 7px) clamp(5px, 0.65vw, 8px);
   border-radius: var(--radius);
   border: 1px solid rgba(216, 179, 106, 0.4);
@@ -1785,11 +1786,11 @@ button {
 }
 
 /* 官方式底部三段布局：左下本人装备/判定 · 中下手牌 · 右下本人角色框，三栏拉伸齐平
-   三栏宽度全部读取 :root --equip-w / --self-w，手牌列占剩余全部宽度 */
+   左栏读取 :root --equip-w，中栏占剩余宽度，右栏 auto 由 #selfHero 按 --hero-aspect 高度驱动宽度 */
 .dock-grid {
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: var(--equip-w) minmax(0, 1fr) var(--self-w);
+  grid-template-columns: var(--equip-w) minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr);
   align-items: stretch;
   gap: var(--dock-gap);
@@ -1812,11 +1813,12 @@ button {
 }
 
 /* 右下角本人角色框内嵌技能按钮 */
+/* 右下角本人角色框内嵌技能区：随 #selfHero 高度驱动的窄宽自动双列紧凑网格 */
 .skill-list {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
+  align-items: stretch;
   min-width: 0;
 }
 
@@ -1824,11 +1826,14 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  width: auto;
-  min-width: clamp(50px, 4.4vw, 62px);
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   height: clamp(24px, 3vh, 29px);
-  padding: 0 clamp(7px, 0.7vw, 10px);
+  padding: 0 clamp(4px, 0.5vw, 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-radius: 8px;
   border: 1px solid rgba(216, 179, 106, 0.2);
   background: rgba(12, 9, 7, 0.7);
@@ -2175,8 +2180,10 @@ button {
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
+  /* 高度驱动宽度：宽高比与牌桌 .seat-card 完全一致（:root --hero-aspect = 3 / 4） */
   height: 100%;
-  width: var(--self-w);
+  width: auto;
+  aspect-ratio: var(--hero-aspect);
   max-width: 100%;
   min-width: 0;
   min-height: 0;
@@ -2186,7 +2193,7 @@ button {
   will-change: transform;
 }
 
-/* 竖版本人武将框：高度跟随固定底栏，宽度由 4 / 5 比例反推，立绘不拉伸 */
+/* 本人武将框：内部 .seat-card 铺满由高度按 3 / 4 反推出的 #selfHero，立绘不拉伸 */
 .hero-self .hero-card {
   position: relative;
   display: flex;
@@ -2194,9 +2201,9 @@ button {
   justify-content: flex-end;
   gap: clamp(3px, 0.45vh, 5px);
   height: 100%;
-  width: auto;
+  width: 100%;
   max-width: 100%;
-  aspect-ratio: 4 / 5;
+  aspect-ratio: var(--hero-aspect);
   padding: clamp(6px, 0.7vw, 9px);
   border-radius: 14px;
   border: 1px solid rgba(230, 194, 124, 0.5);
@@ -2283,6 +2290,10 @@ button {
   padding-top: clamp(4px, 0.6vh, 6px);
   border-top: 1px solid rgba(216, 179, 106, 0.22);
   min-width: 0;
+}
+
+.hero-self .skill-slot:only-child {
+  grid-column: 1 / -1;
 }
 
 .self-float-layer {
@@ -3706,7 +3717,6 @@ textarea {
     --seat-w: clamp(115px, 10vw, 148px);
     --table-card-w: clamp(64px, 5.7vw, 82px);
     --equip-w: clamp(140px, 15vw, 200px);
-    --self-w: clamp(170px, 16vw, 214px);
     --table-edge-gap: clamp(12px, 1.6vh, 18px);
     --dock-gap: clamp(6px, 1vw, 14px);
   }
@@ -3753,7 +3763,6 @@ textarea {
     --card-w: clamp(64px, 8vw, 80px);
     --table-card-w: clamp(54px, 6.8vw, 68px);
     --equip-w: clamp(105px, 14vw, 135px);
-    --self-w: clamp(92px, 12vw, 118px);
     --table-edge-gap: 4px;
     --dock-gap: 6px;
     --hand-lift: -14px;
@@ -4009,12 +4018,14 @@ textarea {
 
   .hero-self {
     height: 100%;
+    width: auto;
+    aspect-ratio: var(--hero-aspect);
   }
 
   .hero-self .hero-card {
     height: 100%;
     width: 100%;
-    aspect-ratio: auto;
+    aspect-ratio: var(--hero-aspect);
     padding: 4px;
     gap: 2px;
     border-radius: 10px;
@@ -4050,9 +4061,10 @@ textarea {
   }
 
   .skill-slot {
-    min-width: 34px;
+    min-width: 0;
+    width: 100%;
     height: 20px;
-    padding: 0 5px;
+    padding: 0 3px;
     border-radius: 6px;
     font-size: 9.5px;
   }
@@ -4188,7 +4200,6 @@ textarea {
     --card-w: clamp(82px, 24vw, 112px);
     --table-card-w: clamp(48px, 13vw, 62px);
     --equip-w: clamp(66px, 18.5vw, 88px);
-    --self-w: clamp(96px, 27vw, 126px);
     --table-edge-gap: 8px;
     --dock-gap: 4px;
     --hand-lift: -14px;
@@ -4441,15 +4452,16 @@ textarea {
   }
 
   .hero-self {
-    width: var(--self-w);
     height: 100%;
+    width: auto;
+    aspect-ratio: var(--hero-aspect);
     align-self: stretch;
   }
 
   .hero-self .hero-card {
     height: 100%;
     width: 100%;
-    aspect-ratio: auto;
+    aspect-ratio: var(--hero-aspect);
     padding: 5px 4px;
     gap: 3px;
     border-radius: 10px;
@@ -4486,9 +4498,10 @@ textarea {
   }
 
   .skill-slot {
-    min-width: 36px;
+    min-width: 0;
+    width: 100%;
     height: 22px;
-    padding: 0 5px;
+    padding: 0 4px;
     border-radius: 6px;
     font-size: 10px;
   }
