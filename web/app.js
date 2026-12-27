@@ -50,13 +50,19 @@ const BASE_STEP_DELAY = 320; // 回放 1x 时每步的基础间隔（毫秒）
 const state = {
   bridge: null,
   meta: null,
+  metaIndex: {
+    skillById: new Map(),
+    skillByName: new Map(),
+    cardByName: new Map(),
+  },
   booted: false,
   snapshot: null,
   pending: null,
   selectedCards: [],
   selectedTargets: [],
   arrangeTop: [],
-  activeSkill: null,
+  armedSkill: null,
+  skillEntries: [],
   eventQueue: [],
   lastEventAt: 0,
   aiTimer: 0,
@@ -65,6 +71,9 @@ const state = {
   humanTimerTotal: 0,
   timerRaf: 0,
   finishedShown: false,
+  feedOpen: true,
+  feedCount: 0,
+  flyActive: [],
   settings: {
     players: 5,
     seed: 20261227,
@@ -113,6 +122,70 @@ function parseBridge(text) {
   } catch (err) {
     return { ok: false, error: '桥接返回了无法解析的数据' };
   }
+}
+
+function buildMetaIndex() {
+  const idx = {
+    skillById: new Map(),
+    skillByName: new Map(),
+    cardByName: new Map(),
+  };
+  const meta = state.meta || {};
+  for (const g of meta.generals || []) {
+    for (const s of g.skills || []) {
+      if (s.id && !idx.skillById.has(s.id)) idx.skillById.set(s.id, s);
+      if (s.name && !idx.skillByName.has(s.name)) idx.skillByName.set(s.name, s);
+    }
+  }
+  for (const c of meta.cards || []) {
+    if (c.typeName && !idx.cardByName.has(c.typeName)) idx.cardByName.set(c.typeName, c);
+  }
+  state.metaIndex = idx;
+}
+
+function skillMeta(skillId, fallbackName) {
+  const idx = state.metaIndex;
+  let meta = skillId ? idx.skillById.get(skillId) : null;
+  if (!meta && fallbackName) meta = idx.skillByName.get(fallbackName) || null;
+  if (!meta && skillId === 'zhangba') {
+    const card = idx.cardByName.get('丈八蛇矛');
+    if (card) return { name: '丈八蛇矛', desc: card.desc || '你可以将两张手牌当【杀】使用或打出。' };
+  }
+  if (!meta && fallbackName) {
+    const card = idx.cardByName.get(fallbackName);
+    if (card) return { name: fallbackName, desc: card.desc || '' };
+  }
+  return {
+    name: (meta && meta.name) || fallbackName || skillId || '技能',
+    desc: (meta && meta.description) || '',
+  };
+}
+
+function skillShortName(option) {
+  if (!option) return '技能';
+  if (option.skillName) return option.skillName;
+  const label = String(option.label || '');
+  const m = label.match(/【([^】]+)】/);
+  if (m) return m[1];
+  if (option.skillId) {
+    const meta = skillMeta(option.skillId, '');
+    if (meta.name) return meta.name;
+  }
+  return option.skillId || '技能';
+}
+
+function skillNameFromEvent(ev) {
+  const text = String(ev.text || '');
+  const m = text.match(/【([^】]{1,10})】/);
+  if (m) return m[1];
+  const snap = state.snapshot;
+  const p = snap && snap.players && snap.players[ev.player];
+  if (p && Array.isArray(p.skillNames)) {
+    for (const name of p.skillNames) {
+      if (name && text.includes(name)) return name;
+    }
+  }
+  return '技能';
 }
 
 function showToast(message, kind) {
@@ -285,6 +358,7 @@ async function initModuleAndGame() {
     }
     state.bridge = new instance.SgsBridge();
     state.meta = parseBridge(state.bridge.metaJson());
+    buildMetaIndex();
     fillSettingsOptions();
     syncFormFromSettings();
     state.booted = true;
@@ -358,16 +432,21 @@ function bindUi() {
   $('btnGoExport').addEventListener('click', exportReplay);
   $('btnGoClose').addEventListener('click', () => closeModal('gameOverModal'));
 
-  $('btnClearSel').addEventListener('click', () => {
-    state.selectedCards = [];
-    state.selectedTargets = [];
-    state.arrangeTop = [];
-    state.activeSkill = null;
-    renderAll();
-  });
-  $('btnPass').addEventListener('click', onPass);
+  $('btnToggleFeed').addEventListener('click', toggleFeed);
+  $('btnCloseFeed').addEventListener('click', () => setFeedOpen(false));
+  $('feedScrim').addEventListener('click', () => setFeedOpen(false));
+  initFeedLayout();
+
+  $('btnCancel').addEventListener('click', onCancel);
   $('btnConfirm').addEventListener('click', onConfirm);
   $('btnEndPlay').addEventListener('click', onEndPlay);
+
+  $('skillList').addEventListener('click', (ev) => {
+    const btn = ev.target.closest ? ev.target.closest('.skill-slot') : null;
+    if (!btn) return;
+    onSkillSlotClick(btn.dataset.skillId || '');
+  });
+  bindSkillTooltip();
 
   $('btnBootRetry').addEventListener('click', () => {
     initModuleAndGame();
@@ -380,6 +459,9 @@ function bindUi() {
         closeModal(id);
         return;
       }
+    }
+    if (state.feedOpen && !window.matchMedia('(min-width: 1024px)').matches) {
+      setFeedOpen(false);
     }
   });
 
@@ -436,7 +518,8 @@ function startNewGame() {
   state.selectedCards = [];
   state.selectedTargets = [];
   state.arrangeTop = [];
-  state.activeSkill = null;
+  state.armedSkill = null;
+  clearFlyLayer();
   clearFeed();
   resetReplayMeta();
   ingestEvents();
@@ -501,7 +584,7 @@ function refresh(snapshotOverride) {
     state.selectedCards = [];
     state.selectedTargets = [];
     state.arrangeTop = [];
-    state.activeSkill = null;
+    state.armedSkill = null;
   }
   renderAll();
   if (state.replay.active) {
@@ -634,9 +717,126 @@ function ensureFeed() {
   if (feed && !feed.dataset.ready) feed.dataset.ready = '1';
 }
 
+function updateFeedCount() {
+  const el = $('feedCount');
+  if (el) el.textContent = String(state.feedCount);
+}
+
 function clearFeed() {
   const feed = $('eventFeed');
   if (feed) feed.innerHTML = '';
+  state.feedCount = 0;
+  updateFeedCount();
+}
+
+function toggleFeed() {
+  setFeedOpen(!state.feedOpen);
+}
+
+function setFeedOpen(open) {
+  state.feedOpen = Boolean(open);
+  applyFeedLayout();
+}
+
+function initFeedLayout() {
+  const mq = window.matchMedia('(min-width: 1024px)');
+  state.feedOpen = mq.matches;
+  applyFeedLayout();
+  const onChange = () => {
+    state.feedOpen = mq.matches;
+    applyFeedLayout();
+  };
+  if (mq.addEventListener) mq.addEventListener('change', onChange);
+  else if (mq.addListener) mq.addListener(onChange);
+}
+
+function applyFeedLayout() {
+  const ws = $('workspace');
+  const btn = $('btnToggleFeed');
+  if (!ws || !btn) return;
+  const desktop = window.matchMedia('(min-width: 1024px)').matches;
+  if (desktop) {
+    ws.classList.toggle('feed-collapsed', !state.feedOpen);
+    ws.classList.remove('feed-open');
+  } else {
+    ws.classList.remove('feed-collapsed');
+    ws.classList.toggle('feed-open', state.feedOpen);
+  }
+  btn.setAttribute('aria-expanded', String(state.feedOpen));
+  btn.textContent = desktop
+    ? (state.feedOpen ? '折叠战报' : '展开战报')
+    : (state.feedOpen ? '收起战报' : '战报');
+}
+
+function bindSkillTooltip() {
+  const tip = $('skillTooltip');
+  if (!tip) return;
+  let touchTimer = 0;
+  let hideTimer = 0;
+
+  const show = (target) => {
+    if (!target || !target.dataset || !target.dataset.tipTitle) return;
+    clearTimeout(hideTimer);
+    const title = target.dataset.tipTitle || '';
+    const desc = target.dataset.tipDesc || '';
+    const stateText = target.dataset.tipState || '';
+    const stateLocked = target.dataset.tipStateLocked === '1';
+    tip.innerHTML =
+      `<strong>${esc(title)}</strong>` +
+      (desc ? `<span class="tip-desc">${esc(desc)}</span>` : '') +
+      (stateText ? `<span class="tip-state${stateLocked ? ' locked' : ''}">${esc(stateText)}</span>` : '');
+    tip.classList.add('show');
+    const rect = target.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    let x = rect.left + rect.width / 2 - tw / 2;
+    x = Math.max(8, Math.min(window.innerWidth - tw - 8, x));
+    let y = rect.top - th - 10;
+    if (y < 8) y = rect.bottom + 10;
+    y = Math.max(8, Math.min(window.innerHeight - th - 8, y));
+    tip.style.left = `${Math.round(x)}px`;
+    tip.style.top = `${Math.round(y)}px`;
+  };
+
+  const hide = () => {
+    tip.classList.remove('show');
+  };
+
+  document.addEventListener('mouseover', (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
+    if (target) show(target);
+  });
+  document.addEventListener('mouseout', (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
+    if (!target) return;
+    if (ev.relatedTarget && target.contains(ev.relatedTarget)) return;
+    hide();
+  });
+  document.addEventListener('focusin', (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
+    if (target) show(target);
+  });
+  document.addEventListener('focusout', (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
+    if (target) hide();
+  });
+  document.addEventListener('touchstart', (ev) => {
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
+    if (!target) return;
+    clearTimeout(touchTimer);
+    touchTimer = setTimeout(() => show(target), 420);
+  }, { passive: true });
+  document.addEventListener('touchmove', () => {
+    clearTimeout(touchTimer);
+  }, { passive: true });
+  document.addEventListener('touchend', () => {
+    clearTimeout(touchTimer);
+    hideTimer = setTimeout(hide, 1800);
+  }, { passive: true });
+  document.addEventListener('touchcancel', () => {
+    clearTimeout(touchTimer);
+    hide();
+  }, { passive: true });
 }
 
 function mainFrame(ts) {
@@ -663,6 +863,9 @@ function appendFeed(ev) {
   item.textContent = ev.text || '';
   feed.appendChild(item);
   while (feed.children.length > FEED_LIMIT) feed.removeChild(feed.firstChild);
+  feed.scrollTop = feed.scrollHeight;
+  state.feedCount += 1;
+  updateFeedCount();
 }
 
 function layoutFor(snap, seat) {
@@ -685,7 +888,7 @@ function applyEvent(ev) {
     case 'lose_hp': {
       const seat = ev.type === 'damage' ? (ev.target >= 0 ? ev.target : ev.player) : ev.player;
       spawnFloat(seat, `-${ev.value || 1}`, 'dmg');
-      shakeSeat(seat);
+      hitSeat(seat);
       break;
     }
     case 'heal':
@@ -700,12 +903,18 @@ function applyEvent(ev) {
       break;
     case 'death':
       spawnFloat(ev.player, '阵亡', 'dmg');
-      shakeSeat(ev.player);
+      hitSeat(ev.player);
       break;
     case 'draw':
       if (ev.value > 0) spawnFloat(ev.player, `摸 ${ev.value}`, 'draw');
       break;
+    case 'skill':
+      spawnSkillCallout(ev.player, skillNameFromEvent(ev));
+      break;
     case 'use_card':
+      showBanner(ev.text);
+      spawnPlayedCard(ev);
+      break;
     case 'turn_start':
     case 'wuxie':
     case 'nullify':
@@ -744,21 +953,207 @@ function spawnFloat(seat, text, cls) {
   setTimeout(cleanup, 1200);
 }
 
-function shakeSeat(seat) {
+function hitSeat(seat) {
   const seatEl = $('seats').querySelector(`.seat[data-seat="${seat}"]`);
   if (!seatEl) return;
   const card = seatEl.querySelector('.seat-card');
-  if (!card) return;
-  card.animate(
+  if (card) {
+    if (card.getAnimations) {
+      card.getAnimations().forEach((a) => {
+        if (a.id === 'seat-hit') a.cancel();
+      });
+    }
+    const shake = card.animate(
+      [
+        { transform: 'translate3d(0, 0, 0)' },
+        { transform: 'translate3d(-7px, 0, 0)' },
+        { transform: 'translate3d(6px, 0, 0)' },
+        { transform: 'translate3d(-4px, 0, 0)' },
+        { transform: 'translate3d(2px, 0, 0)' },
+        { transform: 'translate3d(0, 0, 0)' },
+      ],
+      { duration: 420, easing: 'cubic-bezier(0.36, 0.07, 0.19, 0.97)' }
+    );
+    shake.id = 'seat-hit';
+  }
+  const flash = seatEl.querySelector('.seat-flash');
+  if (flash) {
+    if (flash.getAnimations) {
+      flash.getAnimations().forEach((a) => {
+        if (a.id === 'seat-flash') a.cancel();
+      });
+    }
+    const glow = flash.animate(
+      [
+        { opacity: 0 },
+        { opacity: 1, offset: 0.18 },
+        { opacity: 0.55, offset: 0.5 },
+        { opacity: 0 },
+      ],
+      { duration: 520, easing: 'ease-out' }
+    );
+    glow.id = 'seat-flash';
+  }
+}
+
+function cardInfoById(cardId) {
+  if (cardId === undefined || cardId === null || cardId < 0) return null;
+  const cards = (state.meta && state.meta.cards) || [];
+  if (cards[cardId] && cards[cardId].id === cardId) return cards[cardId];
+  return cards.find((c) => c.id === cardId) || null;
+}
+
+function clearFlyLayer() {
+  const layer = $('playFlyLayer');
+  if (layer) layer.innerHTML = '';
+  state.flyActive = [];
+}
+
+function spawnPlayedCard(ev) {
+  const layer = $('playFlyLayer');
+  if (!layer) return;
+  const layerRect = layer.getBoundingClientRect();
+  if (!layerRect.width || !layerRect.height) return;
+
+  const slotOrder = [0, -1, 1, -2, 2];
+  const usedSlots = new Set(state.flyActive.map((c) => c.slot));
+  let slot = slotOrder.find((s) => !usedSlots.has(s));
+  if (slot === undefined) slot = 0;
+
+  const physicalId =
+    ev.cardId >= 0 ? ev.cardId : (Array.isArray(ev.cardIds) && ev.cardIds.length ? ev.cardIds[0] : -1);
+  const info = cardInfoById(physicalId) || (Array.isArray(ev.cardIds) ? cardInfoById(ev.cardIds[0]) : null);
+  const typeName = ev.cardTypeName || (info && info.typeName) || '牌';
+  const isRed = info ? info.suit === 1 || info.suit === 3 : false;
+
+  const el = document.createElement('div');
+  el.className = `card played-card ${isRed ? 'red' : 'black'}`;
+  if (info) el.dataset.category = CATEGORY_KEYS[info.category] || 'Basic';
+  el.innerHTML = `
+    <span class="card-corner">
+      <span class="card-rank">${esc(info ? info.rankName : '')}</span>
+      <span class="card-suit">${esc(info ? info.suitSymbol : '')}</span>
+    </span>
+    <span class="card-name">${esc(typeName)}</span>
+    <span class="card-type-hint">${esc(ev.skillId ? '转化' : (info && info.categoryName) || '牌')}</span>
+  `;
+  el.title = ev.text || typeName;
+  layer.appendChild(el);
+
+  const w = el.offsetWidth || 72;
+  const h = el.offsetHeight || 100;
+
+  let srcCx = layerRect.width / 2;
+  let srcCy = layerRect.height * 0.72;
+  const seatEl =
+    ev.player >= 0 ? $('seats').querySelector(`.seat[data-seat="${ev.player}"]`) : null;
+  if (seatEl) {
+    const sr = seatEl.getBoundingClientRect();
+    srcCx = sr.left + sr.width / 2 - layerRect.left;
+    srcCy = sr.top + sr.height / 2 - layerRect.top;
+  } else if (state.snapshot && ev.player >= 0) {
+    const pos = layoutFor(state.snapshot, ev.player);
+    srcCx = (layerRect.width * pos.x) / 100;
+    srcCy = (layerRect.height * pos.y) / 100;
+  }
+
+  const slotDx = slot * Math.min(w * 0.68, 62);
+  const slotDy = Math.abs(slot) * 5;
+  const dstCx = layerRect.width / 2 + slotDx;
+  const dstCy = layerRect.height * 0.42 + slotDy;
+  const fromX = srcCx - w / 2;
+  const fromY = srcCy - h / 2;
+  const toX = dstCx - w / 2;
+  const toY = dstCy - h / 2;
+
+  el.style.transform = `translate3d(${fromX}px, ${fromY}px, 0) scale(0.66)`;
+  el.style.opacity = '0';
+
+  const entry = { el, slot };
+  state.flyActive.push(entry);
+  const release = () => {
+    state.flyActive = state.flyActive.filter((x) => x !== entry);
+  };
+
+  const fadeOut = () => {
+    if (!el.isConnected) {
+      release();
+      return;
+    }
+    el.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(1)`;
+    el.style.opacity = '1';
+    const out = el.animate(
+      [
+        { transform: `translate3d(${toX}px, ${toY}px, 0) scale(1)`, opacity: 1 },
+        { transform: `translate3d(${toX}px, ${toY}px, 0) scale(0.85)`, opacity: 0 },
+      ],
+      { duration: 300, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
+    );
+    const done = () => {
+      release();
+      el.remove();
+    };
+    out.onfinish = done;
+    out.oncancel = done;
+  };
+
+  const fly = el.animate(
     [
-      { transform: 'translateX(0)' },
-      { transform: 'translateX(-6px)' },
-      { transform: 'translateX(5px)' },
-      { transform: 'translateX(-3px)' },
-      { transform: 'translateX(0)' },
+      { transform: `translate3d(${fromX}px, ${fromY}px, 0) scale(0.66)`, opacity: 0 },
+      { transform: `translate3d(${toX}px, ${toY}px, 0) scale(1)`, opacity: 1 },
     ],
-    { duration: 360, easing: 'ease-out' }
+    { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' }
   );
+  fly.onfinish = () => {
+    if (!el.isConnected) {
+      release();
+      return;
+    }
+    // 把最终位置写回 style，再释放飞入动画，停留 700ms 后渐隐缩小。
+    el.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(1)`;
+    el.style.opacity = '1';
+    fly.cancel();
+    setTimeout(fadeOut, 700);
+  };
+}
+
+function spawnSkillCallout(seat, name) {
+  const snap = state.snapshot;
+  if (!snap || seat < 0 || seat >= snap.playerCount) return;
+  const layer = $('floatLayer');
+  if (!layer) return;
+  const seatEl = $('seats').querySelector(`.seat[data-seat="${seat}"]`);
+  let x;
+  let y;
+  if (seatEl) {
+    const lr = layer.getBoundingClientRect();
+    const sr = seatEl.getBoundingClientRect();
+    x = sr.left + sr.width / 2 - lr.left;
+    y = sr.top - lr.top - 6;
+  } else {
+    const pos = layoutFor(snap, seat);
+    const lr = layer.getBoundingClientRect();
+    x = (lr.width * pos.x) / 100;
+    y = (lr.height * pos.y) / 100 - 40;
+  }
+  const el = document.createElement('div');
+  el.className = 'skill-callout';
+  el.textContent = `【${name || '技能'}】`;
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  layer.appendChild(el);
+  const anim = el.animate(
+    [
+      { transform: 'translate3d(-50%, -50%, 0) translate3d(0, 10px, 0) scale(0.86)', opacity: 0 },
+      { transform: 'translate3d(-50%, -50%, 0) translate3d(0, -8px, 0) scale(1.08)', opacity: 1, offset: 0.22 },
+      { transform: 'translate3d(-50%, -50%, 0) translate3d(0, -44px, 0) scale(1)', opacity: 0 },
+    ],
+    { duration: 1050, easing: 'cubic-bezier(0.2, 0.8, 0.3, 1)' }
+  );
+  const cleanup = () => el.remove();
+  anim.onfinish = cleanup;
+  anim.oncancel = cleanup;
+  setTimeout(cleanup, 1300);
 }
 
 function showBanner(text) {
@@ -790,6 +1185,7 @@ function renderAll() {
   renderStatus();
   renderSeats();
   renderCenter();
+  renderSkillBar();
   renderHand();
   renderPrompt();
   renderActions();
@@ -836,7 +1232,7 @@ function roleText(p, snap, humanSeat) {
   if (p.roleRevealed || p.seat === humanSeat || !p.alive || snap.finished) {
     return `<span class="seat-role ${ROLE_CLASS[p.role] || ''}">${esc(p.roleName)}</span>`;
   }
-  return '<span class="seat-role unknown">身份未知</span>';
+  return '<span class="seat-role unknown">未知</span>';
 }
 
 function seatHtml(p, snap, humanSeat) {
@@ -845,28 +1241,33 @@ function seatHtml(p, snap, humanSeat) {
   for (let i = 0; i < p.maxHp; i += 1) {
     pips.push(`<span class="pip${i < p.hp ? '' : ' lost'}"></span>`);
   }
-  const equips = p.equips
+  const equips = (p.equips || [])
     .map((c) => {
       const cat = c.category === 4 ? 'armor' : c.category >= 5 ? 'horse' : 'weapon';
-      return `<span class="equip-chip ${cat}" title="${esc(c.label)}">${esc(c.typeName)}${c.suitSymbol}${esc(c.rankName)}</span>`;
+      return `<span class="equip-chip ${cat}" title="${esc(c.label)}">${esc(c.typeName)}${esc(c.suitSymbol)}${esc(c.rankName)}</span>`;
     })
     .join('');
-  const judges = p.judgeZone
-    .map((c) => `<span class="judge-chip" title="${esc(c.label)}">${esc(c.typeName)}${c.suitSymbol}${esc(c.rankName)}</span>`)
+  const judges = (p.judgeZone || [])
+    .map((c) => `<span class="judge-chip" title="${esc(c.label)}">${esc(c.typeName)}${esc(c.suitSymbol)}${esc(c.rankName)}</span>`)
     .join('');
-  const skills = (p.skillNames || []).map((n) => `<span class="skill-chip">${esc(n)}</span>`).join('');
+  const skills = (p.skillNames || [])
+    .map((n, i) => {
+      const sid = (p.skillIds || [])[i] || '';
+      const meta = skillMeta(sid, n);
+      return `<span class="skill-chip" tabindex="0" data-tip-title="${esc(n)}" data-tip-desc="${esc(meta.desc || '')}">${esc(n)}</span>`;
+    })
+    .join('');
   const flags = [];
   if (p.isCurrent && p.alive && !snap.finished) flags.push('<span class="seat-flag">当前回合</span>');
   if (!p.alive) flags.push('<span class="seat-flag dead-flag">阵亡</span>');
 
   return `
     <div class="seat-card">
-      <div class="seat-badges">${flags.join('')}</div>
-      <div class="seat-top">
+      <div class="seat-head">
         <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
-        <span class="seat-name" title="${esc(p.title)}">${esc(p.generalName)}</span>
-        ${roleText(p, snap, humanSeat)}
+        <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
       </div>
+      ${roleText(p, snap, humanSeat)}
       <div class="seat-hp">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span></div>
       <div class="seat-stats">
         <span class="badge hand">手牌 ${p.handCount}</span>
@@ -875,30 +1276,282 @@ function seatHtml(p, snap, humanSeat) {
       ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
       ${judges ? `<div class="seat-judge">${judges}</div>` : ''}
       ${skills ? `<div class="seat-skills">${skills}</div>` : ''}
-    </div>`;
+    </div>
+    <div class="seat-badges">${flags.join('')}</div>
+    <span class="seat-flash" aria-hidden="true"></span>
+    <span class="target-check" aria-hidden="true"></span>`;
 }
 
-function targetMode() {
-  const pend = state.pending;
-  if (!pend || state.replay.active) return null;
-  if (pend.kind === 'choose_target') {
-    return {
-      kind: 'choose_target',
-      candidates: pend.targets || [],
-      min: Number(pend.minTargets) || 1,
-      max: Number(pend.maxTargets) || 1,
-    };
+// ---------------------------------------------------------------------------
+// 交互状态推导：目标模板、技能状态、常驻技能栏
+// ---------------------------------------------------------------------------
+
+function sameIntArray(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
   }
-  if (state.activeSkill) {
-    return {
-      kind: 'skill',
-      candidates: state.activeSkill.targetIds || [],
-      min: Number(state.activeSkill.minTargets) || 1,
-      max: Number(state.activeSkill.maxTargets) || 1,
-    };
-  }
-  return null;
+  return true;
 }
+
+function matchingActions() {
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action') return [];
+  if (state.armedSkill) return [];
+  if (!state.selectedCards.length) return [];
+  const selected = new Set(state.selectedCards);
+  return (pend.actions || []).filter((a) => {
+    const ids = a.cardIds || [];
+    if (ids.length !== selected.size) return false;
+    return ids.every((id) => selected.has(id));
+  });
+}
+
+function currentMatchedActions() {
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action') return [];
+  if (state.armedSkill) {
+    if (!state.armedSkill.conversion) return [];
+    const selected = new Set(state.selectedCards);
+    if (!selected.size) return [];
+    const actions = state.armedSkill.actions || (pend.actions || []).filter((a) => a.skillId === state.armedSkill.skillId);
+    return actions.filter((a) => {
+      const ids = a.cardIds || [];
+      return ids.length === selected.size && ids.every((id) => selected.has(id));
+    });
+  }
+  return matchingActions();
+}
+
+function matchActionFromList(list, targets) {
+  if (!list || !list.length) return null;
+  const exact = list.find((a) => sameIntArray(a.targetIds || [], targets));
+  if (exact) return exact;
+  const sortedSel = targets.slice().sort((a, b) => a - b);
+  return (
+    list.find((a) => {
+      const ids = a.targetIds || [];
+      if (ids.length !== targets.length) return false;
+      const sortedIds = ids.slice().sort((x, y) => x - y);
+      return sameIntArray(sortedIds, sortedSel);
+    }) || null
+  );
+}
+
+function skillCardCheck(skill) {
+  const min = Math.max(0, Number(skill.minCards) || 0);
+  const max = Math.max(min, Number(skill.maxCards) || Math.max(0, (skill.cardIds || []).length));
+  const allowed = new Set(skill.cardIds || []);
+  const sel = state.selectedCards;
+  const ok = sel.length >= min && sel.length <= max && sel.every((id) => allowed.has(id));
+  return { min, max, allowed, ok };
+}
+
+function freeTargetInfo(allArr, minT, maxT, sel) {
+  const all = new Set(allArr);
+  const clean = sel.filter((s) => all.has(s));
+  const max = Math.max(minT, maxT);
+  const complete = clean.length >= minT && clean.length <= max;
+  let candidates = [];
+  if (max <= 1) {
+    candidates = clean.length === 0 ? allArr.slice() : allArr.filter((s) => s !== clean[0]);
+  } else if (clean.length < max) {
+    candidates = allArr.filter((s) => !clean.includes(s));
+  }
+  return { active: true, all, candidates, min: minT, max, complete, selected: clean, matched: [] };
+}
+
+function buildTemplateTargetInfo(templates, sel, matched) {
+  if (!templates || !templates.length) {
+    return { active: false, all: new Set(), candidates: [], min: 0, max: 0, complete: false, templates: [], matched };
+  }
+  const maxLen = templates.reduce((m, t) => Math.max(m, t.length), 0);
+  if (maxLen === 0) {
+    return { active: false, all: new Set(), candidates: [], min: 0, max: 0, complete: true, templates, matched };
+  }
+  const all = new Set();
+  for (const t of templates) {
+    for (const s of t) all.add(s);
+  }
+  const validPrefix = templates.filter((t) => sel.length <= t.length && sel.every((s, i) => t[i] === s));
+  let candidates = [];
+  let complete = false;
+  for (const t of validPrefix) {
+    if (sel.length === t.length) complete = true;
+    else if (sel.length < t.length) {
+      const next = t[sel.length];
+      if (!candidates.includes(next)) candidates.push(next);
+    }
+  }
+  if (!complete && matchActionFromList(matched, sel)) complete = true;
+  if (maxLen <= 1 && sel.length >= 1) {
+    complete = templates.some((t) => t.length === 1 && t[0] === sel[0]);
+    candidates = [];
+    for (const t of templates) {
+      if (t.length && t[0] !== sel[0] && !candidates.includes(t[0])) candidates.push(t[0]);
+    }
+  }
+  return {
+    active: true,
+    all,
+    candidates,
+    min: Math.min(...templates.map((t) => t.length)),
+    max: maxLen,
+    complete,
+    templates,
+    matched,
+  };
+}
+
+function targetInfo() {
+  const pend = state.pending;
+  const snap = state.snapshot;
+  const inactive = { active: false, all: new Set(), candidates: [], min: 0, max: 0, complete: false, matched: [] };
+  if (!pend || !snap || state.replay.active) return inactive;
+  const sel = state.selectedTargets;
+
+  if (pend.kind === 'choose_target') {
+    const minT = Math.max(1, Number(pend.minTargets) || 1);
+    const maxT = Math.max(minT, Number(pend.maxTargets) || minT);
+    return freeTargetInfo(pend.targets || [], minT, maxT, sel);
+  }
+  if (pend.kind !== 'play_action') return inactive;
+
+  if (state.armedSkill) {
+    const sk = state.armedSkill;
+    if (sk.conversion) {
+      const matched = currentMatchedActions();
+      if (!matched.length) return inactive;
+      const templates = matched.map((a) => a.targetIds || []);
+      return buildTemplateTargetInfo(templates, sel, matched);
+    }
+    const rc = skillCardCheck(sk);
+    const minT = Math.max(0, Number(sk.minTargets) || 0);
+    const maxT = Math.max(minT, Number(sk.maxTargets) || minT);
+    if (!rc.ok || minT <= 0 || !(sk.targetIds || []).length) {
+      return {
+        active: false,
+        all: new Set(),
+        candidates: [],
+        min: minT,
+        max: maxT,
+        complete: minT <= 0,
+        waitingCards: !rc.ok,
+        matched: [],
+      };
+    }
+    return freeTargetInfo(sk.targetIds || [], minT, maxT, sel);
+  }
+
+  const matched = matchingActions();
+  if (!matched.length) return inactive;
+  const templates = matched.map((a) => a.targetIds || []);
+  return buildTemplateTargetInfo(templates, sel, matched);
+}
+
+function currentSkillEntries() {
+  const snap = state.snapshot;
+  const pend = state.pending;
+  const entries = [];
+  if (!snap || snap.humanSeat < 0) return entries;
+  const human = snap.players && snap.players[snap.humanSeat];
+  if (!human) return entries;
+  const seen = new Set();
+
+  const ids = human.skillIds || [];
+  const names = human.skillNames || [];
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i];
+    if (!id || seen.has(id)) continue;
+    const name = names[i] || skillMeta(id, id).name;
+    const meta = skillMeta(id, name);
+    entries.push({ id, name, desc: meta.desc || '', kind: 'general', usable: false, active: false });
+    seen.add(id);
+  }
+
+  const zhangbaEquip = (human.equips || []).find((c) => c.typeName === '丈八蛇矛');
+  if (zhangbaEquip && !seen.has('zhangba')) {
+    const meta = skillMeta('zhangba', '丈八蛇矛');
+    entries.push({
+      id: 'zhangba',
+      name: '丈八蛇矛',
+      desc: meta.desc || '你可以将两张手牌当【杀】使用或打出。',
+      kind: 'weapon',
+      usable: false,
+      active: false,
+    });
+    seen.add('zhangba');
+  }
+
+  const isHumanPlay = Boolean(
+    pend && pend.kind === 'play_action' && pend.player === snap.humanSeat && !state.replay.active && !snap.finished
+  );
+  const pendSkills = pend && pend.kind === 'play_action' && pend.player === snap.humanSeat ? pend.skills || [] : [];
+  for (const opt of pendSkills) {
+    const id = opt.skillId || '';
+    if (!id || seen.has(id)) continue;
+    const meta = skillMeta(id, opt.skillName || '');
+    entries.push({
+      id,
+      name: opt.skillName || meta.name || id,
+      desc: meta.desc || String(opt.label || '').replace(/^【[^】]*】/, ''),
+      kind: 'extra',
+      usable: false,
+      active: false,
+    });
+    seen.add(id);
+  }
+
+  if (isHumanPlay) {
+    const activeById = new Map(pendSkills.map((s) => [s.skillId, s]));
+    for (const e of entries) {
+      const option = activeById.get(e.id);
+      if (option) {
+        e.usable = true;
+        e.mode = 'active';
+        e.option = option;
+      } else {
+        const acts = (pend.actions || []).filter((a) => a.skillId === e.id);
+        if (acts.length) {
+          e.usable = true;
+          e.mode = 'viewas';
+          e.actions = acts;
+        }
+      }
+      if (state.armedSkill && state.armedSkill.skillId === e.id) e.active = true;
+    }
+  }
+  return entries;
+}
+
+function renderSkillBar() {
+  const list = $('skillList');
+  if (!list) return;
+  const entries = currentSkillEntries();
+  state.skillEntries = entries;
+  if (!entries.length) {
+    const snap = state.snapshot;
+    list.innerHTML = `<span class="skill-empty">${snap && snap.humanSeat >= 0 ? '暂无技能' : '—'}</span>`;
+    return;
+  }
+  list.innerHTML = entries
+    .map((e) => {
+      const cls = `skill-slot ${e.usable ? 'usable' : 'locked'}${e.active ? ' active' : ''}`;
+      const stateText = e.usable ? (e.active ? '已选中 · 请选择手牌或目标' : '可发动') : '当前不可发动 / 非当前时机';
+      return (
+        `<button type="button" class="${cls}" data-skill-id="${esc(e.id)}"` +
+        ` data-tip-title="${esc(e.name)}" data-tip-desc="${esc(e.desc || '')}"` +
+        ` data-tip-state="${esc(stateText)}" data-tip-state-locked="${e.usable ? '0' : '1'}"` +
+        ` aria-disabled="${e.usable ? 'false' : 'true'}" aria-pressed="${e.active ? 'true' : 'false'}">` +
+        `${esc(e.name)}</button>`
+      );
+    })
+    .join('');
+}
+
+// ---------------------------------------------------------------------------
+// 渲染：座位、中央、手牌、提示、操作栏
+// ---------------------------------------------------------------------------
 
 function renderSeats() {
   const layer = $('seats');
@@ -906,9 +1559,6 @@ function renderSeats() {
   layer.innerHTML = '';
   if (!snap) return;
   const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : 0;
-  const tm = targetMode();
-  const candidateSet = new Set(tm ? tm.candidates : []);
-  const selectedSet = new Set(state.selectedTargets);
 
   for (const p of snap.players) {
     const pos = layoutFor(snap, p.seat);
@@ -919,17 +1569,40 @@ function renderSeats() {
     if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current');
     if (!p.alive) el.classList.add('dead');
     if (p.alive && p.hp <= 1) el.classList.add('low-hp');
-    const clickable = p.alive && candidateSet.has(p.seat);
-    if (clickable) el.classList.add('targetable');
-    if (clickable && selectedSet.has(p.seat)) el.classList.add('selected-target');
     el.style.setProperty('--x', `${pos.x.toFixed(2)}%`);
     el.style.setProperty('--y', `${pos.y.toFixed(2)}%`);
     el.innerHTML = seatHtml(p, snap, humanSeat);
-    if (clickable) {
-      el.addEventListener('click', () => onSeatClick(p.seat));
-    }
+    el.addEventListener('click', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('.skill-chip')) return;
+      onSeatClick(p.seat);
+    });
     layer.appendChild(el);
   }
+  syncSeatTargets();
+}
+
+function syncSeatTargets() {
+  const info = targetInfo();
+  const selected = new Set(state.selectedTargets);
+  const candidates = new Set(info.active ? info.candidates : []);
+  const all = info.active ? info.all : null;
+  const multi = info.active && info.max > 1;
+  document.querySelectorAll('#seats .seat').forEach((el) => {
+    const seat = Number(el.dataset.seat);
+    el.classList.remove('target-selectable', 'target-selected', 'target-dimmed');
+    const mark = el.querySelector('.target-check');
+    if (mark) mark.textContent = '';
+    if (!info.active || !all) return;
+    if (!all.has(seat)) {
+      el.classList.add('target-dimmed');
+      return;
+    }
+    const isSel = selected.has(seat);
+    const canClick = isSel || candidates.has(seat);
+    el.classList.toggle('target-selectable', canClick);
+    el.classList.toggle('target-selected', isSel);
+    if (mark && isSel) mark.textContent = multi ? String(state.selectedTargets.indexOf(seat) + 1) : '✓';
+  });
 }
 
 function renderCenter() {
@@ -985,12 +1658,20 @@ function humanHand() {
   return (p && p.hand) || [];
 }
 
+function isHumanPending() {
+  const snap = state.snapshot;
+  const pend = state.pending;
+  return Boolean(snap && pend && !state.replay.active && snap.humanSeat >= 0 && pend.player === snap.humanSeat);
+}
+
 function handDisplay() {
   const pend = state.pending;
   const snap = state.snapshot;
   const hand = humanHand();
   if (state.replay.active || !snap) return { cards: [], mode: 'empty' };
   if (!pend) return { cards: hand, mode: 'view' };
+  // 其他座位（AI）的请求期间：只读展示自己的手牌，不暴露待响应牌。
+  if (!isHumanPending()) return { cards: hand, mode: 'view' };
   if (pend.kind === 'play_action') return { cards: hand, mode: 'play' };
   if (pend.kind === 'ask_card') {
     const maxCards = Math.max(1, Number(pend.maxCards) || 1);
@@ -1006,16 +1687,12 @@ function handDisplay() {
 
 function playableSets() {
   const playableCards = new Set();
-  const skillCards = new Set();
   const pend = state.pending;
-  if (!pend || pend.kind !== 'play_action') return { playableCards, skillCards };
+  if (!pend || pend.kind !== 'play_action') return { playableCards };
   for (const a of pend.actions || []) {
     for (const id of a.cardIds || []) playableCards.add(id);
   }
-  for (const s of pend.skills || []) {
-    for (const id of s.cardIds || []) skillCards.add(id);
-  }
-  return { playableCards, skillCards };
+  return { playableCards };
 }
 
 function makeCardEl(card, opts) {
@@ -1060,14 +1737,27 @@ function renderHand() {
     return;
   }
 
-  const { playableCards, skillCards } = playableSets();
+  const { playableCards } = playableSets();
   const interactive = ['play', 'ask_card', 'ask_wuxie', 'choose_cards', 'discard', 'arrange_top'].includes(display.mode);
+  const armed = display.mode === 'play' ? state.armedSkill : null;
+  const armedCheck = armed ? skillCardCheck(armed) : null;
 
   for (const card of display.cards) {
     const selected = state.selectedCards.includes(card.id);
     const orderIdx = display.mode === 'arrange_top' ? state.arrangeTop.indexOf(card.id) + 1 : 0;
-    const playable = display.mode === 'play' && (playableCards.has(card.id) || skillCards.has(card.id));
+    let playable = false;
+    let disabled = false;
+    if (display.mode === 'play') {
+      if (armed) {
+        playable = armedCheck.allowed.has(card.id);
+        disabled = !playable;
+      } else {
+        playable = playableCards.has(card.id);
+      }
+    }
     const el = makeCardEl(card, { selected, playable, orderIndex: orderIdx, readonly: !interactive });
+    if (disabled && !selected) el.classList.add('disabled');
+    el.setAttribute('aria-pressed', selected ? 'true' : 'false');
     if (interactive) {
       el.addEventListener('click', () => onCardClick(card.id, display.mode));
     } else {
@@ -1075,6 +1765,31 @@ function renderHand() {
     }
     handEl.appendChild(el);
   }
+}
+
+function syncHandStates() {
+  const display = handDisplay();
+  const { playableCards } = playableSets();
+  const armed = display.mode === 'play' ? state.armedSkill : null;
+  const armedCheck = armed ? skillCardCheck(armed) : null;
+  document.querySelectorAll('#hand .card').forEach((el) => {
+    const id = Number(el.dataset.id);
+    const selected = state.selectedCards.includes(id);
+    let playable = false;
+    let disabled = false;
+    if (display.mode === 'play') {
+      if (armed) {
+        playable = armedCheck.allowed.has(id);
+        disabled = !playable;
+      } else {
+        playable = playableCards.has(id);
+      }
+    }
+    el.classList.toggle('selected', selected);
+    el.classList.toggle('playable', playable && !selected);
+    el.classList.toggle('disabled', disabled && !selected);
+    el.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  });
 }
 
 function renderPrompt() {
@@ -1111,7 +1826,12 @@ function renderPrompt() {
   titleEl.textContent = `${actor} · ${pend.title || '需要决策'}`;
   let extra = pend.prompt || '';
   if (pend.kind === 'play_action' && isHuman) {
-    extra = '选择手牌与可用操作，或结束出牌阶段。';
+    extra = state.armedSkill
+      ? `已选择【${state.armedSkill.skillName || skillShortName(state.armedSkill)}】：完成选牌/目标后点击【确认】。`
+      : '点击手牌或技能按钮，再在牌桌上点选目标，最后点击【确认】。';
+  }
+  if (pend.kind === 'choose_target' && isHuman) {
+    extra = '在牌桌上点击目标角色，再次点击可取消，选好后点击【确认】。';
   }
   if (!isHuman) extra = `${extra}（AI 正在决策）`.trim();
   if (pend.kind === 'arrange_top' && isHuman) {
@@ -1120,261 +1840,302 @@ function renderPrompt() {
   textEl.textContent = extra;
 }
 
-function matchingActions() {
-  const pend = state.pending;
-  if (!pend || pend.kind !== 'play_action') return [];
-  if (!state.selectedCards.length) return [];
-  const selected = new Set(state.selectedCards);
-  return (pend.actions || []).filter((a) => {
-    const ids = a.cardIds || [];
-    if (ids.length !== selected.size) return false;
-    return ids.every((id) => selected.has(id));
-  });
+// ---------------------------------------------------------------------------
+// 底部操作栏与技能栏交互
+// ---------------------------------------------------------------------------
+
+function hasSelection() {
+  return (
+    state.selectedCards.length > 0 ||
+    state.selectedTargets.length > 0 ||
+    state.arrangeTop.length > 0 ||
+    Boolean(state.armedSkill)
+  );
 }
 
-function actionLabel(a, snap) {
-  const names = (a.targetIds || [])
-    .map((t) => (snap && snap.players[t] ? snap.players[t].generalName : `座位${t}`))
-    .join('、');
-  if (a.skillId) {
-    const base = a.label || `发动【${a.skillName || a.skillId}】`;
-    return names ? `${base} → ${names}` : base;
+function clearSelection() {
+  state.selectedCards = [];
+  state.selectedTargets = [];
+  state.arrangeTop = [];
+  state.armedSkill = null;
+  syncSelectionUi();
+}
+
+function syncSelectionUi() {
+  renderSkillBar();
+  syncHandStates();
+  syncSeatTargets();
+  renderActions();
+}
+
+function updateActionFloat(opts) {
+  const confirmBtn = $('btnConfirm');
+  const cancelBtn = $('btnCancel');
+  const endBtn = $('btnEndPlay');
+  const hintEl = $('floatHint');
+  const bar = $('actionFloat');
+  confirmBtn.classList.toggle('hidden', !opts.confirmShow);
+  confirmBtn.disabled = !opts.confirmEnabled;
+  confirmBtn.classList.toggle('ready', Boolean(opts.confirmShow && opts.confirmEnabled));
+  cancelBtn.classList.toggle('hidden', !opts.cancelShow);
+  cancelBtn.disabled = !opts.cancelEnabled;
+  endBtn.classList.toggle('hidden', !opts.endShow);
+  endBtn.disabled = opts.endEnabled === false;
+  endBtn.classList.toggle('pulse', Boolean(opts.endPulse));
+  bar.classList.toggle('hidden', !(opts.confirmShow || opts.cancelShow || opts.endShow));
+  if (opts.hint) {
+    hintEl.textContent = opts.hint;
+    hintEl.classList.remove('hidden');
+    hintEl.classList.toggle('ready', Boolean(opts.ready));
+  } else {
+    hintEl.textContent = '';
+    hintEl.classList.add('hidden');
+    hintEl.classList.remove('ready');
   }
-  const typeName = a.cardTypeName || '牌';
-  const base = `使用【${typeName}】`;
-  return names ? `${base} → ${names}` : base;
 }
 
-function baseLabel(a) {
-  if (a.skillId) return a.skillName || a.skillId;
-  return a.cardTypeName || '牌';
+function targetProgressHint(info, pname) {
+  const selCount = state.selectedTargets.length;
+  if (info.complete) {
+    const namesText = state.selectedTargets.map(pname).join('、');
+    const extra = info.max > info.min && selCount < info.max ? `（还可再选 ${info.max - selCount} 名）` : '';
+    return `已选择目标：${namesText}${extra} · 点击【确认】`;
+  }
+  if (selCount === 0) {
+    return info.min <= 1 ? '请在牌桌上点击 1 名目标' : `请在牌桌上依次点击 ${info.min} 名目标`;
+  }
+  const remain = Math.max(0, info.min - selCount);
+  if (remain > 0) return `还需选择 ${remain} 名目标（已选 ${selCount}/${info.max}）`;
+  return `请选择目标（已选 ${selCount}/${info.max}）`;
 }
 
 function renderActions() {
-  const actionEl = $('actionButtons');
-  const confirmBtn = $('btnConfirm');
-  const passBtn = $('btnPass');
-  const endBtn = $('btnEndPlay');
-  const clearBtn = $('btnClearSel');
+  const contextEl = $('contextActions');
+  const contextBar = $('contextBar');
+  contextEl.innerHTML = '';
+  contextBar.classList.add('hidden');
+  updateActionFloat({ confirmShow: false, cancelShow: false, endShow: false, hint: '' });
 
-  actionEl.innerHTML = '';
   const pend = state.pending;
   const snap = state.snapshot;
-
-  const hideAll = () => {
-    for (const b of [confirmBtn, passBtn, endBtn, clearBtn]) b.classList.add('hidden');
-  };
-  hideAll();
-
-  if (state.replay.active || !snap) return;
-  if (snap.finished) return;
-  if (!pend) return;
+  if (state.replay.active || !snap || snap.finished || !pend) return;
 
   const humanSeat = snap.humanSeat;
   const isHuman = humanSeat >= 0 && pend.player === humanSeat;
   if (!isHuman) {
-    const hint = document.createElement('span');
-    hint.className = 'action-hint';
     const actor = snap.players[pend.player] ? snap.players[pend.player].generalName : '';
-    hint.textContent = actor ? `等待 ${actor} 行动…` : '等待行动…';
-    actionEl.appendChild(hint);
+    updateActionFloat({ hint: actor ? `等待 ${actor} 行动…` : '等待行动…' });
     return;
   }
 
-  const hasSelection =
-    state.selectedCards.length > 0 ||
-    state.selectedTargets.length > 0 ||
-    state.arrangeTop.length > 0 ||
-    Boolean(state.activeSkill);
-  if (hasSelection) clearBtn.classList.remove('hidden');
+  const pname = (seat) => (snap.players && snap.players[seat] ? snap.players[seat].generalName : `座位${seat}`);
+  const addContextBtn = (cls, text, title, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = text;
+    if (title) b.title = title;
+    b.addEventListener('click', onClick);
+    contextEl.appendChild(b);
+  };
 
   switch (pend.kind) {
     case 'play_action': {
-      endBtn.classList.remove('hidden');
-      endBtn.classList.toggle('pulse', !state.selectedCards.length && !state.activeSkill);
+      const matched = currentMatchedActions();
+      const info = targetInfo();
+      let hint = '';
+      let ready = false;
+      let confirmEnabled = false;
+      const cancelEnabled = hasSelection();
 
-      if (state.activeSkill) {
-        const sk = state.activeSkill.option;
-        const banner = document.createElement('span');
-        banner.className = 'target-banner';
-        const label = sk.label || `【${sk.skillName || sk.skillId}】`;
-        banner.textContent = `选择目标（${state.selectedTargets.length}/${state.activeSkill.maxTargets}）：${baseLabel(sk)}`;
-        actionEl.appendChild(banner);
-        const hint = document.createElement('span');
-        hint.className = 'action-hint';
-        hint.textContent = label;
-        actionEl.appendChild(hint);
-        confirmBtn.textContent = '发动技能';
-        confirmBtn.classList.remove('hidden');
-        const minT = state.activeSkill.minTargets;
-        confirmBtn.classList.toggle('disabled', state.selectedTargets.length < minT);
-        break;
-      }
-
-      const matched = matchingActions();
-      if (state.selectedCards.length) {
-        if (!matched.length) {
-          const hint = document.createElement('span');
-          hint.className = 'action-hint';
-          hint.textContent = '当前选择没有可执行的操作';
-          actionEl.appendChild(hint);
+      if (state.armedSkill) {
+        const sk = state.armedSkill;
+        const rc = skillCardCheck(sk);
+        if (!rc.ok) {
+          if (rc.min > 0) {
+            const need = rc.min === rc.max ? String(rc.min) : `${rc.min}~${rc.max}`;
+            hint = `请选择 ${need} 张手牌${state.selectedCards.length ? `（已选 ${state.selectedCards.length}）` : ''} · 【${sk.skillName || skillShortName(sk)}】`;
+          } else {
+            hint = `点击【确认】发动【${sk.skillName || skillShortName(sk)}】`;
+          }
+        } else if (info.active && !info.complete) {
+          hint = targetProgressHint(info, pname);
+        } else if (sk.conversion && !matchActionFromList(matched, state.selectedTargets)) {
+          hint = '当前选择没有可执行的操作';
+        } else {
+          hint = info.active
+            ? targetProgressHint(info, pname)
+            : `点击【确认】发动【${sk.skillName || skillShortName(sk)}】`;
+          ready = true;
+          confirmEnabled = true;
         }
-        for (const a of matched) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'act-btn';
-          btn.textContent = actionLabel(a, snap);
-          btn.addEventListener('click', () => {
-            advance({
-              type: a.type || 'play_card',
-              skillId: a.skillId || '',
-              cardIds: a.cardIds || [],
-              targetIds: a.targetIds || [],
-            });
-          });
-          actionEl.appendChild(btn);
+      } else if (!state.selectedCards.length) {
+        hint = '点击手牌选择要使用的牌，或点击左侧技能按钮';
+      } else if (!matched.length) {
+        hint = '该牌当前无法使用';
+      } else if (info.active) {
+        if (!info.complete) {
+          hint = targetProgressHint(info, pname);
+        } else {
+          const act = matchActionFromList(matched, state.selectedTargets);
+          if (!act) {
+            hint = '当前目标组合不可用';
+          } else {
+            hint = targetProgressHint(info, pname);
+            ready = true;
+            confirmEnabled = true;
+          }
         }
       } else {
-        const hint = document.createElement('span');
-        hint.className = 'action-hint';
-        hint.textContent = '选择手牌后显示可用操作；也可以直接发动武将技能';
-        actionEl.appendChild(hint);
+        const act = matchActionFromList(matched, []);
+        if (!act) {
+          hint = '当前选择没有可执行的操作';
+        } else {
+          const label = act.skillId ? `【${skillShortName(act)}】` : `【${act.cardTypeName || '牌'}】`;
+          hint = `点击【确认】使用${label}`;
+          ready = true;
+          confirmEnabled = true;
+        }
       }
-
-      for (const s of pend.skills || []) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'skill-btn';
-        btn.textContent = s.label || `【${s.skillName || s.skillId}】`;
-        btn.title = s.label || '';
-        btn.addEventListener('click', () => tryUseSkill(s));
-        actionEl.appendChild(btn);
-      }
+      updateActionFloat({
+        confirmShow: true,
+        confirmEnabled,
+        ready,
+        cancelShow: true,
+        cancelEnabled,
+        endShow: pend.canEndPlay !== false,
+        endEnabled: true,
+        endPulse: !hasSelection() && pend.canEndPlay !== false,
+        hint,
+      });
       break;
     }
     case 'ask_card': {
       const methods = pend.methods || [];
       for (const m of methods) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'method-btn';
-        btn.textContent = m.label || `发动【${m.skillName || m.skillId}】`;
-        btn.addEventListener('click', () => {
+        addContextBtn('method-btn', m.label || `发动【${m.skillName || m.skillId}】`, m.label || '', () => {
           advance({ type: m.type || 'use_skill', skillId: m.skillId || '' });
         });
-        actionEl.appendChild(btn);
       }
+      if (methods.length) contextBar.classList.remove('hidden');
       const maxCards = Math.max(1, Number(pend.maxCards) || 1);
+      const req = pend.requiredCardName ? `【${pend.requiredCardName}】` : '牌';
       if (maxCards > 1) {
-        confirmBtn.textContent = pend.requiredCardName ? `打出【${pend.requiredCardName}】` : '打出';
-        confirmBtn.classList.remove('hidden');
-        confirmBtn.classList.toggle('disabled', state.selectedCards.length < 1);
+        const n = state.selectedCards.length;
+        const ok = n >= 1 && n <= maxCards;
+        updateActionFloat({
+          confirmShow: true,
+          confirmEnabled: ok,
+          ready: ok,
+          cancelShow: Boolean(pend.canCancel),
+          cancelEnabled: Boolean(pend.canCancel),
+          hint: ok ? `已选择 ${n} 张 · 点击【确认】打出${req}` : `请选择 1~${maxCards} 张手牌打出${req}${n ? `（已选 ${n}）` : ''}`,
+        });
       } else {
-        const hint = document.createElement('span');
-        hint.className = 'action-hint';
-        const req = pend.requiredCardName ? `需要【${pend.requiredCardName}】` : '请选择要打出的牌';
-        hint.textContent = pend.cards && pend.cards.length ? `${req}：点击手牌直接打出` : `没有可用于响应的手牌`;
-        actionEl.appendChild(hint);
-      }
-      if (pend.canCancel) {
-        passBtn.textContent = '放弃';
-        passBtn.classList.remove('hidden');
+        const cardCount = (pend.cards || []).length;
+        updateActionFloat({
+          confirmShow: false,
+          cancelShow: Boolean(pend.canCancel),
+          cancelEnabled: Boolean(pend.canCancel),
+          hint: cardCount ? `点击手牌直接打出${req}` : '没有可用于响应的手牌',
+        });
       }
       break;
     }
     case 'ask_wuxie': {
-      const hint = document.createElement('span');
-      hint.className = 'action-hint';
-      hint.textContent = pend.cards && pend.cards.length ? '点击【无懈可击】立即打出，或放弃' : '没有无懈可击';
-      actionEl.appendChild(hint);
-      if (pend.canCancel) {
-        passBtn.textContent = '放弃';
-        passBtn.classList.remove('hidden');
-      }
+      const has = (pend.cards || []).length > 0;
+      updateActionFloat({
+        confirmShow: false,
+        cancelShow: Boolean(pend.canCancel),
+        cancelEnabled: Boolean(pend.canCancel),
+        hint: has ? '点击【无懈可击】立即打出，或点击【取消】放弃' : '没有可用的【无懈可击】',
+      });
       break;
     }
     case 'choose_option': {
-      const options = pend.options || [];
-      options.forEach((label, idx) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'option-btn';
-        btn.textContent = label;
-        btn.addEventListener('click', () => advance({ type: 'choose', option: idx }));
-        actionEl.appendChild(btn);
+      (pend.options || []).forEach((label, idx) => {
+        addContextBtn('option-btn', label, label, () => advance({ type: 'choose', option: idx }));
       });
-      if (pend.canCancel) {
-        passBtn.textContent = '取消';
-        passBtn.classList.remove('hidden');
-      }
+      contextBar.classList.remove('hidden');
+      updateActionFloat({
+        confirmShow: false,
+        cancelShow: Boolean(pend.canCancel),
+        cancelEnabled: Boolean(pend.canCancel),
+        hint: '请选择一个选项',
+      });
       break;
     }
     case 'choose_cards': {
       const minC = Number(pend.minCards) || 1;
-      const maxC = Number(pend.maxCards) || minC;
-      const autoSingle = minC === 1 && maxC === 1;
-      if (!autoSingle) {
-        confirmBtn.textContent = '确认选择';
-        confirmBtn.classList.remove('hidden');
-        confirmBtn.classList.toggle('disabled', state.selectedCards.length < minC);
-      }
-      const hint = document.createElement('span');
-      hint.className = 'action-hint';
-      hint.textContent = autoSingle ? '点击一张牌直接选择' : `请选择 ${minC === maxC ? minC : `${minC}~${maxC}`} 张（已选 ${state.selectedCards.length}）`;
-      actionEl.appendChild(hint);
-      if (pend.canCancel) {
-        passBtn.textContent = '放弃';
-        passBtn.classList.remove('hidden');
+      const maxC = Math.max(minC, Number(pend.maxCards) || minC);
+      const n = state.selectedCards.length;
+      if (minC === 1 && maxC === 1) {
+        updateActionFloat({
+          confirmShow: false,
+          cancelShow: Boolean(pend.canCancel),
+          cancelEnabled: Boolean(pend.canCancel),
+          hint: '点击一张牌直接选择',
+        });
+      } else {
+        const ok = n >= minC && n <= maxC;
+        updateActionFloat({
+          confirmShow: true,
+          confirmEnabled: ok,
+          ready: ok,
+          cancelShow: Boolean(pend.canCancel),
+          cancelEnabled: Boolean(pend.canCancel),
+          hint: ok ? `已选择 ${n} 张 · 点击【确认】` : `请选择 ${minC === maxC ? minC : `${minC}~${maxC}`} 张牌（已选 ${n}）`,
+        });
       }
       break;
     }
     case 'discard': {
-      confirmBtn.textContent = '确认弃置';
-      confirmBtn.classList.remove('hidden');
       const minC = Number(pend.minCards) || 0;
-      const maxC = Number(pend.maxCards) || minC;
-      confirmBtn.classList.toggle('disabled', state.selectedCards.length < minC || state.selectedCards.length > maxC);
-      const hint = document.createElement('span');
-      hint.className = 'action-hint';
-      hint.textContent = `请弃置 ${minC === maxC ? minC : `${minC}~${maxC}`} 张牌（已选 ${state.selectedCards.length}）`;
-      actionEl.appendChild(hint);
-      if (pend.canCancel) {
-        passBtn.textContent = '取消';
-        passBtn.classList.remove('hidden');
-      }
+      const maxC = Math.max(minC, Number(pend.maxCards) || minC);
+      const n = state.selectedCards.length;
+      const ok = n >= minC && n <= maxC;
+      updateActionFloat({
+        confirmShow: true,
+        confirmEnabled: ok,
+        ready: ok,
+        cancelShow: Boolean(pend.canCancel),
+        cancelEnabled: Boolean(pend.canCancel),
+        hint: ok ? `已选择 ${n} 张 · 点击【确认】弃置` : `请弃置 ${minC === maxC ? minC : `${minC}~${maxC}`} 张牌（已选 ${n}）`,
+      });
       break;
     }
     case 'choose_target': {
-      confirmBtn.textContent = '确认目标';
-      confirmBtn.classList.remove('hidden');
-      const minT = Number(pend.minTargets) || 1;
-      confirmBtn.classList.toggle('disabled', state.selectedTargets.length < minT);
-      const hint = document.createElement('span');
-      hint.className = 'action-hint';
-      hint.textContent = `点击座位选择目标（已选 ${state.selectedTargets.length}/${pend.maxTargets || minT}）`;
-      actionEl.appendChild(hint);
-      if (pend.canCancel) {
-        passBtn.textContent = '取消';
-        passBtn.classList.remove('hidden');
-      }
+      const info = targetInfo();
+      updateActionFloat({
+        confirmShow: true,
+        confirmEnabled: info.complete,
+        ready: info.complete,
+        cancelShow: Boolean(pend.canCancel),
+        cancelEnabled: Boolean(pend.canCancel),
+        hint: targetProgressHint(info, pname),
+      });
       break;
     }
     case 'arrange_top': {
-      confirmBtn.textContent = '确认牌序';
-      confirmBtn.classList.remove('hidden');
       const total = (pend.cards || []).length;
-      const hint = document.createElement('span');
-      hint.className = 'action-hint';
-      hint.textContent = `置顶 ${state.arrangeTop.length} 张 / 置底 ${total - state.arrangeTop.length} 张`;
-      actionEl.appendChild(hint);
+      const top = state.arrangeTop.length;
+      updateActionFloat({
+        confirmShow: true,
+        confirmEnabled: true,
+        ready: true,
+        cancelShow: Boolean(pend.canCancel),
+        cancelEnabled: Boolean(pend.canCancel),
+        hint: `置顶 ${top} 张 / 置底 ${total - top} 张 · 点击【确认】`,
+      });
       break;
     }
     default: {
-      // response_play 等保留请求：提供放弃按钮。
-      if (pend.canCancel) {
-        passBtn.textContent = '放弃';
-        passBtn.classList.remove('hidden');
-      }
+      updateActionFloat({
+        confirmShow: false,
+        cancelShow: Boolean(pend.canCancel),
+        cancelEnabled: Boolean(pend.canCancel),
+        hint: pend.prompt || '',
+      });
       break;
     }
   }
@@ -1384,16 +2145,104 @@ function renderActions() {
 // 人类操作
 // ---------------------------------------------------------------------------
 
+function onSkillSlotClick(skillId) {
+  const entry = (state.skillEntries || []).find((e) => e.id === skillId);
+  if (!entry || !entry.usable) return;
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action' || state.replay.active) return;
+  if (entry.mode === 'active' && entry.option) {
+    onSkillClick(entry.option);
+  } else if (entry.mode === 'viewas') {
+    onViewAsSkillClick(entry);
+  }
+}
+
+function onSkillClick(skill) {
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action' || state.replay.active) return;
+  if (state.armedSkill && !state.armedSkill.conversion && state.armedSkill.skillId === skill.skillId) {
+    clearSelection();
+    return;
+  }
+  state.armedSkill = { ...skill, conversion: false };
+  state.selectedCards = [];
+  state.selectedTargets = [];
+  state.arrangeTop = [];
+  syncSelectionUi();
+}
+
+function onViewAsSkillClick(entry) {
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action' || state.replay.active) return;
+  if (state.armedSkill && state.armedSkill.conversion && state.armedSkill.skillId === entry.id) {
+    clearSelection();
+    return;
+  }
+  const eligible = [];
+  for (const a of entry.actions || []) {
+    for (const id of a.cardIds || []) {
+      if (!eligible.includes(id)) eligible.push(id);
+    }
+  }
+  state.armedSkill = {
+    skillId: entry.id,
+    skillName: entry.name,
+    conversion: true,
+    cardIds: eligible,
+    minCards: 1,
+    maxCards: 1,
+    targetIds: [],
+    minTargets: 0,
+    maxTargets: 0,
+    label: entry.desc || '',
+    actions: entry.actions || [],
+    type: 'play_card',
+  };
+  state.selectedCards = [];
+  state.selectedTargets = [];
+  state.arrangeTop = [];
+  syncSelectionUi();
+}
+
 function onCardClick(cardId, mode) {
   const pend = state.pending;
-  if (!pend || state.replay.active) return;
-  if (!state.pending) return;
+  if (!pend || !isHumanPending()) return;
 
   switch (mode) {
     case 'play': {
-      toggleSelectedCard(cardId, 6);
-      renderHand();
-      renderActions();
+      if (state.armedSkill) {
+        const sk = state.armedSkill;
+        const rc = skillCardCheck(sk);
+        if (rc.min > 0) {
+          if (!rc.allowed.has(cardId)) {
+            showToast('该牌不能用于此技能', 'error');
+            return;
+          }
+          const idx = state.selectedCards.indexOf(cardId);
+          if (idx >= 0) {
+            state.selectedCards.splice(idx, 1);
+          } else if (state.selectedCards.length >= rc.max) {
+            if (rc.max <= 1) {
+              state.selectedCards = [cardId];
+            } else {
+              showToast(`最多选择 ${rc.max} 张手牌`, 'error');
+              return;
+            }
+          } else {
+            state.selectedCards.push(cardId);
+          }
+          if (sk.conversion) state.selectedTargets = [];
+          syncSelectionUi();
+          return;
+        }
+        // 无需牌成本的技能：点击手牌自动转回普通出牌选择
+        state.armedSkill = null;
+      }
+      const idx = state.selectedCards.indexOf(cardId);
+      if (idx >= 0) state.selectedCards.splice(idx, 1);
+      else state.selectedCards = [cardId];
+      state.selectedTargets = [];
+      syncSelectionUi();
       break;
     }
     case 'ask_card': {
@@ -1403,7 +2252,7 @@ function onCardClick(cardId, mode) {
         return;
       }
       toggleSelectedCard(cardId, maxCards);
-      renderHand();
+      syncHandStates();
       renderActions();
       break;
     }
@@ -1413,20 +2262,20 @@ function onCardClick(cardId, mode) {
     }
     case 'choose_cards': {
       const minC = Number(pend.minCards) || 1;
-      const maxC = Number(pend.maxCards) || minC;
+      const maxC = Math.max(minC, Number(pend.maxCards) || minC);
       if (minC === 1 && maxC === 1) {
         advance({ type: 'choose', cardIds: [cardId] });
         return;
       }
       toggleSelectedCard(cardId, maxC);
-      renderHand();
+      syncHandStates();
       renderActions();
       break;
     }
     case 'discard': {
-      const maxC = Number(pend.maxCards) || Number(pend.minCards) || 1;
+      const maxC = Math.max(1, Number(pend.maxCards) || Number(pend.minCards) || 1);
       toggleSelectedCard(cardId, maxC);
-      renderHand();
+      syncHandStates();
       renderActions();
       break;
     }
@@ -1457,95 +2306,94 @@ function toggleSelectedCard(cardId, maxCount) {
 
 function onSeatClick(seat) {
   const pend = state.pending;
-  if (!pend || state.replay.active) return;
-  const tm = targetMode();
-  if (!tm) return;
-  if (!tm.candidates.includes(seat)) return;
+  if (!pend || !isHumanPending()) return;
+  const info = targetInfo();
+  if (!info.active || !info.all.has(seat)) return;
+  const sel = state.selectedTargets;
+  const idx = sel.indexOf(seat);
+  const isSel = idx >= 0;
+  if (!isSel && !info.candidates.includes(seat)) return;
 
-  const idx = state.selectedTargets.indexOf(seat);
-  if (idx >= 0) {
-    state.selectedTargets.splice(idx, 1);
+  if (isSel) {
+    sel.splice(idx);
   } else {
-    if (state.selectedTargets.length >= tm.max) {
-      if (tm.max <= 1) state.selectedTargets = [];
-      else state.selectedTargets.shift();
-    }
-    state.selectedTargets.push(seat);
+    if (sel.length >= info.max) sel.length = 0;
+    sel.push(seat);
   }
-  renderSeats();
+  syncSeatTargets();
   renderActions();
-
-  // 当需要选满且一次选满即可确认时自动提交，减少一次点击。
-  if (state.selectedTargets.length === tm.max && tm.min === tm.max && state.selectedTargets.length > 0) {
-    onConfirm();
-  }
-}
-
-function tryUseSkill(skill) {
-  const pend = state.pending;
-  if (!pend) return;
-  const minCards = Number(skill.minCards) || 0;
-  const maxCards = Number(skill.maxCards) || Math.max(0, (skill.cardIds || []).length);
-  const needsCards = minCards > 0;
-  const selected = state.selectedCards;
-
-  if (needsCards) {
-    if (selected.length < minCards || selected.length > maxCards) {
-      showToast(minCards === maxCards ? `需要选择 ${minCards} 张手牌` : `需要选择 ${minCards}~${maxCards} 张手牌`, 'error');
-      return;
-    }
-    const allowed = new Set(skill.cardIds || []);
-    if (!selected.every((id) => allowed.has(id))) {
-      showToast('所选牌不能用于该技能', 'error');
-      return;
-    }
-  }
-
-  const targets = skill.targetIds || [];
-  const minTargets = Number(skill.minTargets) || 0;
-  if (targets.length > 0 && minTargets > 0) {
-    state.activeSkill = {
-      option: skill,
-      targetIds: targets,
-      minTargets,
-      maxTargets: Number(skill.maxTargets) || 1,
-      cardIds: needsCards ? [...selected] : [],
-    };
-    state.selectedTargets = [];
-    renderAll();
-    return;
-  }
-
-  advance({
-    type: skill.type || 'use_skill',
-    skillId: skill.skillId || '',
-    cardIds: needsCards ? [...selected] : [],
-    targetIds: [],
-  });
 }
 
 function onConfirm() {
   const pend = state.pending;
-  if (!pend || state.replay.active) return;
+  if (!pend || !isHumanPending()) return;
 
-  if (state.activeSkill) {
-    const active = state.activeSkill;
-    const count = state.selectedTargets.length;
-    if (count < active.minTargets || count > active.maxTargets) {
-      showToast(`需要选择 ${active.minTargets === active.maxTargets ? active.minTargets : `${active.minTargets}~${active.maxTargets}`} 个目标`, 'error');
+  if (pend.kind === 'play_action' && state.armedSkill) {
+    const sk = state.armedSkill;
+    const rc = skillCardCheck(sk);
+    const info = targetInfo();
+    if (!rc.ok) {
+      const need = rc.min === rc.max ? String(rc.min) : `${rc.min}~${rc.max}`;
+      showToast(rc.min > 0 ? `请选择 ${need} 张手牌` : '当前选择不合法', 'error');
       return;
     }
-    const option = active.option;
+    if (info.active && !info.complete) {
+      showToast(`请在牌桌上选择 ${info.min === info.max ? info.min : `${info.min}~${info.max}`} 名目标`, 'error');
+      return;
+    }
+    if (sk.conversion) {
+      const matched = currentMatchedActions();
+      const act = matchActionFromList(matched, state.selectedTargets);
+      if (!act) {
+        showToast(info.active ? '请选择合法目标' : '当前选择没有可执行的操作', 'error');
+        return;
+      }
+      advance({
+        type: act.type || 'play_card',
+        skillId: act.skillId || sk.skillId || '',
+        cardIds: [...(act.cardIds || [])],
+        targetIds: [...(act.targetIds || [])],
+      });
+      return;
+    }
     advance({
-      type: option.type || 'use_skill',
-      skillId: option.skillId || '',
-      cardIds: active.cardIds || [],
+      type: sk.type || 'use_skill',
+      skillId: sk.skillId || '',
+      cardIds: [...state.selectedCards],
       targetIds: [...state.selectedTargets],
     });
     return;
   }
 
   switch (pend.kind) {
+    case 'play_action': {
+      if (!state.selectedCards.length) {
+        showToast('请先选择要使用的手牌', 'error');
+        return;
+      }
+      const matched = currentMatchedActions();
+      if (!matched.length) {
+        showToast('当前选择没有可执行的操作', 'error');
+        return;
+      }
+      const info = targetInfo();
+      if (info.active && !info.complete) {
+        showToast(`请在牌桌上选择 ${info.min === info.max ? info.min : `${info.min}~${info.max}`} 名目标`, 'error');
+        return;
+      }
+      const act = matchActionFromList(matched, state.selectedTargets);
+      if (!act) {
+        showToast(info.active ? '请选择合法目标' : '当前选择没有可执行的操作', 'error');
+        return;
+      }
+      advance({
+        type: act.type || 'play_card',
+        skillId: act.skillId || '',
+        cardIds: [...(act.cardIds || [])],
+        targetIds: [...(act.targetIds || [])],
+      });
+      break;
+    }
     case 'ask_card': {
       if (!state.selectedCards.length) {
         showToast('请先选择要打出的牌', 'error');
@@ -1561,7 +2409,7 @@ function onConfirm() {
     }
     case 'choose_cards': {
       const minC = Number(pend.minCards) || 1;
-      const maxC = Number(pend.maxCards) || minC;
+      const maxC = Math.max(minC, Number(pend.maxCards) || minC);
       if (state.selectedCards.length < minC || state.selectedCards.length > maxC) {
         showToast(`请选择 ${minC === maxC ? minC : `${minC}~${maxC}`} 张牌`, 'error');
         return;
@@ -1571,7 +2419,7 @@ function onConfirm() {
     }
     case 'discard': {
       const minC = Number(pend.minCards) || 0;
-      const maxC = Number(pend.maxCards) || minC;
+      const maxC = Math.max(minC, Number(pend.maxCards) || minC);
       if (state.selectedCards.length < minC || state.selectedCards.length > maxC) {
         showToast(`请弃置 ${minC === maxC ? minC : `${minC}~${maxC}`} 张牌`, 'error');
         return;
@@ -1580,10 +2428,10 @@ function onConfirm() {
       break;
     }
     case 'choose_target': {
-      const minT = Number(pend.minTargets) || 1;
-      const maxT = Number(pend.maxTargets) || minT;
-      if (state.selectedTargets.length < minT || state.selectedTargets.length > maxT) {
-        showToast(`请选择 ${minT === maxT ? minT : `${minT}~${maxT}`} 个目标`, 'error');
+      const info = targetInfo();
+      if (!info.active || !info.complete) {
+        const minT = Math.max(1, Number(pend.minTargets) || 1);
+        showToast(`请在牌桌上选择 ${minT} 名目标`, 'error');
         return;
       }
       advance({ type: 'choose', targetIds: [...state.selectedTargets] });
@@ -1601,17 +2449,28 @@ function onConfirm() {
   }
 }
 
-function onPass() {
+function onCancel() {
   const pend = state.pending;
-  if (!pend || state.replay.active) return;
-  if (!pend.canCancel && pend.kind !== 'play_action') return;
-  advance({ type: 'pass' });
+  if (!pend || !isHumanPending()) return;
+  if (pend.kind === 'play_action') {
+    if (hasSelection()) clearSelection();
+    return;
+  }
+  if (pend.canCancel) {
+    advance({ type: 'pass' });
+    return;
+  }
+  if (hasSelection()) clearSelection();
 }
 
 function onEndPlay() {
   const pend = state.pending;
-  if (!pend || state.replay.active) return;
+  if (!pend || !isHumanPending()) return;
   if (pend.kind !== 'play_action' || !pend.canEndPlay) return;
+  state.selectedCards = [];
+  state.selectedTargets = [];
+  state.armedSkill = null;
+  state.arrangeTop = [];
   advance({ type: 'end_play' });
 }
 
@@ -1668,8 +2527,9 @@ function beginReplay(text) {
   state.selectedCards = [];
   state.selectedTargets = [];
   state.arrangeTop = [];
-  state.activeSkill = null;
+  state.armedSkill = null;
   state.finishedShown = false;
+  clearFlyLayer();
   clearFeed();
   closeModal('replayModal');
   closeModal('gameOverModal');
@@ -1698,8 +2558,9 @@ function stopReplay() {
   state.selectedCards = [];
   state.selectedTargets = [];
   state.arrangeTop = [];
-  state.activeSkill = null;
+  state.armedSkill = null;
   state.finishedShown = false;
+  clearFlyLayer();
   $('centerBanner').classList.add('hidden');
   refresh();
   if (!state.snapshot) {
