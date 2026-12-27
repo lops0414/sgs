@@ -13,6 +13,9 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 
 const $ = (id) => document.getElementById(id);
 
+// 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
+const ASSET_VERSION = '20261227-equip';
+
 const CATEGORY_KEYS = ['Basic', 'Trick', 'DelayedTrick', 'Weapon', 'Armor', 'OffensiveHorse', 'DefensiveHorse'];
 const KINGDOM_CLASS = ['kg-wei', 'kg-shu', 'kg-wu', 'kg-qun'];
 const ROLE_CLASS = { 0: 'lord', 1: 'loyalist', 2: 'rebel', 3: 'renegade' };
@@ -370,12 +373,14 @@ async function initModuleAndGame() {
   closeModal('bootModal');
   $('statusMode').textContent = '加载模块';
   try {
-    const mod = await import('./sgs_wasm.js');
+    const mod = await import(`./sgs_wasm.js?v=${ASSET_VERSION}`);
     const createSgsModule = mod.default || mod.createSgsModule;
     if (typeof createSgsModule !== 'function') {
       throw new Error('web/sgs_wasm.js 未导出 createSgsModule（请用 Emscripten 构建 sgs_wasm 目标）');
     }
-    const instance = await createSgsModule();
+    const instance = await createSgsModule({
+      locateFile: (path) => `./${path}?v=${ASSET_VERSION}`,
+    });
     if (!instance || typeof instance.SgsBridge !== 'function') {
       throw new Error('WASM 模块缺少 SgsBridge 绑定');
     }
@@ -1005,15 +1010,19 @@ function applyEvent(ev) {
       break;
     case 'skill':
       spawnSkillCallout(ev.player, skillNameFromEvent(ev));
+      spawnTargetLines(ev);
       break;
     case 'use_card':
       enqueueEventCard(ev);
+      spawnTargetLines(ev);
       break;
     case 'respond_card':
       enqueueEventCard(ev);
+      spawnTargetLines(ev);
       break;
     case 'wuxie':
       enqueueEventCard(ev);
+      spawnTargetLines(ev);
       break;
     case 'turn_start':
     case 'nullify':
@@ -1107,7 +1116,7 @@ function cardInfoById(cardId) {
 }
 
 function clearFlyLayer() {
-  const lane = $('tableCardLane');
+  const lane = $('table-card-lane');
   if (lane) {
     lane.innerHTML = '';
     lane.style.removeProperty('--lane-step');
@@ -1122,6 +1131,7 @@ function clearFlyLayer() {
   laneCardEls.clear();
   const fx = $('fxLayer');
   if (fx) fx.innerHTML = '';
+  clearTargetLines();
   // 新开局 / 回放切换时重置手牌 DOM 映射（正常快照更新绝不重建手牌）
   resetHandDom();
 }
@@ -1320,7 +1330,7 @@ function makeEntityCardEl(card, opts) {
 }
 
 function laneHost() {
-  return $('tableCardLane');
+  return $('table-card-lane');
 }
 
 function laneCardWidth() {
@@ -1577,6 +1587,171 @@ function spawnDiscardFx(ev) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 金色目标指示线：带目标的使用牌 / 技能 / 响应 / 武器结算事件，从发动者角色框中心以纯直线射向每个目标角色框中心
+// （含右下角本人角色框）；200ms 沿直线延伸 → 停留 550ms → 250ms 渐隐并自动清理，绝不堆积残留
+// ---------------------------------------------------------------------------
+const TARGET_LINE_DRAW_MS = 200;
+const TARGET_LINE_HOLD_MS = 550;
+const TARGET_LINE_FADE_MS = 250;
+const TARGET_LINE_TTL_MS = TARGET_LINE_DRAW_MS + TARGET_LINE_HOLD_MS + TARGET_LINE_FADE_MS;
+const TARGET_LINE_TYPES = { use_card: 1, skill: 1, respond_card: 1, wuxie: 1 };
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function targetLineHost() {
+  return document.getElementById('target-line-layer');
+}
+
+function clearTargetLines() {
+  const layer = targetLineHost();
+  if (!layer) return;
+  for (const g of [...layer.querySelectorAll('.target-line-group')]) g.remove();
+}
+
+function eventTargetSeats(ev) {
+  const snap = state.snapshot;
+  if (!snap || !ev) return [];
+  const raw = Array.isArray(ev.targetIds) && ev.targetIds.length
+    ? ev.targetIds
+    : (Number.isInteger(ev.target) && ev.target >= 0 ? [ev.target] : []);
+  const out = [];
+  for (const t of raw) {
+    const seat = Number(t);
+    if (Number.isInteger(seat) && seat >= 0 && seat < snap.playerCount && !out.includes(seat)) out.push(seat);
+  }
+  return out;
+}
+
+function seatCenterInLayer(seat, hostRect) {
+  const el = seatElFor(seat);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (!r.width && !r.height) return null;
+  return { x: r.left + r.width / 2 - hostRect.left, y: r.top + r.height / 2 - hostRect.top };
+}
+
+function drawTargetLine(source, target, opts) {
+  const layer = targetLineHost();
+  const snap = state.snapshot;
+  if (!layer || !snap || !Number.isInteger(source) || !Number.isInteger(target)) return false;
+  if (source < 0 || source >= snap.playerCount || target < 0 || target >= snap.playerCount) return false;
+  const lr = layer.getBoundingClientRect();
+  if (!lr.width || !lr.height) return false;
+  const a = seatCenterInLayer(source, lr);
+  const b = seatCenterInLayer(target, lr);
+  if (!a || !b) return false;
+  const group = document.createElementNS(SVG_NS, 'g');
+  group.setAttribute('class', 'target-line-group');
+  group.dataset.source = String(source);
+  group.dataset.target = String(target);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy);
+  let ray = null;
+  if (dist >= 2) {
+    // 纯粹直线：<line> 从发动者角色框中心 (x1,y1) 直指目标角色框中心 (x2,y2)，不再使用贝塞尔曲线
+    ray = document.createElementNS(SVG_NS, 'line');
+    ray.setAttribute('class', 'target-line-path');
+    ray.setAttribute('x1', a.x.toFixed(1));
+    ray.setAttribute('y1', a.y.toFixed(1));
+    ray.setAttribute('x2', b.x.toFixed(1));
+    ray.setAttribute('y2', b.y.toFixed(1));
+    ray.setAttribute('stroke', '#ffd54f');
+    ray.setAttribute('stroke-width', '3.5');
+    ray.setAttribute('stroke-linecap', 'round');
+    group.appendChild(ray);
+  }
+  const halo = document.createElementNS(SVG_NS, 'circle');
+  halo.setAttribute('class', 'target-line-halo');
+  halo.setAttribute('cx', b.x.toFixed(1));
+  halo.setAttribute('cy', b.y.toFixed(1));
+  halo.setAttribute('r', '20');
+  const ring = document.createElementNS(SVG_NS, 'circle');
+  ring.setAttribute('class', 'target-line-ring');
+  ring.setAttribute('cx', b.x.toFixed(1));
+  ring.setAttribute('cy', b.y.toFixed(1));
+  ring.setAttribute('r', '11');
+  const core = document.createElementNS(SVG_NS, 'circle');
+  core.setAttribute('class', 'target-line-core');
+  core.setAttribute('cx', b.x.toFixed(1));
+  core.setAttribute('cy', b.y.toFixed(1));
+  core.setAttribute('r', '3.6');
+  group.append(halo, ring, core);
+  layer.appendChild(group);
+  // 并发上限 8 组：超出立即淘汰最早的分组，避免节点堆积
+  const groups = [...layer.querySelectorAll('.target-line-group')];
+  while (groups.length > 8) groups.shift().remove();
+
+  let rayAnim = null;
+  if (ray) {
+    const len = Math.hypot(dx, dy);
+    ray.style.strokeDasharray = `${len.toFixed(1)}`;
+    ray.style.strokeDashoffset = `${len.toFixed(1)}`;
+    rayAnim = ray.animate(
+      [
+        { strokeDashoffset: len, offset: 0 },
+        { strokeDashoffset: 0, offset: TARGET_LINE_DRAW_MS / TARGET_LINE_TTL_MS },
+        { strokeDashoffset: 0, offset: 1 },
+      ],
+      { duration: TARGET_LINE_TTL_MS, easing: 'linear', fill: 'forwards' }
+    );
+  }
+  const ringAnim = ring.animate(
+    [
+      { transform: 'scale(0.35)', opacity: 0 },
+      { transform: 'scale(1.12)', opacity: 1, offset: TARGET_LINE_DRAW_MS / TARGET_LINE_TTL_MS },
+      { transform: 'scale(1)', opacity: 1, offset: 0.5 },
+      { transform: 'scale(1.32)', opacity: 0, offset: 1 },
+    ],
+    { duration: TARGET_LINE_TTL_MS, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+  );
+  const haloAnim = halo.animate(
+    [
+      { transform: 'scale(0.5)', opacity: 0.85 },
+      { transform: 'scale(1.05)', opacity: 0.55, offset: TARGET_LINE_DRAW_MS / TARGET_LINE_TTL_MS },
+      { transform: 'scale(1.35)', opacity: 0.25, offset: 0.5 },
+      { transform: 'scale(1.8)', opacity: 0, offset: 1 },
+    ],
+    { duration: TARGET_LINE_TTL_MS, easing: 'ease-out' }
+  );
+  const fadeAnim = group.animate(
+    [
+      { opacity: 1, offset: 0 },
+      { opacity: 1, offset: (TARGET_LINE_DRAW_MS + TARGET_LINE_HOLD_MS) / TARGET_LINE_TTL_MS },
+      { opacity: 0, offset: 1 },
+    ],
+    { duration: TARGET_LINE_TTL_MS, easing: 'linear', fill: 'forwards' }
+  );
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (rayAnim) rayAnim.cancel();
+    ringAnim.cancel();
+    haloAnim.cancel();
+    fadeAnim.cancel();
+    group.remove();
+  };
+  fadeAnim.onfinish = cleanup;
+  setTimeout(cleanup, TARGET_LINE_TTL_MS + 80);
+  return true;
+}
+
+function spawnTargetLines(ev) {
+  if (!ev || !TARGET_LINE_TYPES[ev.type]) return 0;
+  const snap = state.snapshot;
+  if (!snap) return 0;
+  const source = Number(ev.player);
+  if (!Number.isInteger(source) || source < 0 || source >= snap.playerCount) return 0;
+  const targets = eventTargetSeats(ev);
+  if (!targets.length) return 0;
+  let drawn = 0;
+  targets.forEach((t, i) => {
+    if (drawTargetLine(source, t, { arcDir: i % 2 === 0 ? 1 : -1 })) drawn += 1;
+  });
+  return drawn;
+}
+
 function spawnSkillCallout(seat, name) {
   const snap = state.snapshot;
   if (!snap || seat < 0 || seat >= snap.playerCount) return;
@@ -1656,6 +1831,26 @@ function renderAll() {
   renderPicker();
 }
 
+function syncHudActorMarquee(el) {
+  if (!el || !el.isConnected) return;
+  el.classList.remove('is-marquee');
+  el.style.removeProperty('--hud-mq-shift');
+  const shift = el.scrollWidth - el.clientWidth;
+  if (shift > 2) {
+    el.style.setProperty('--hud-mq-shift', `${Math.min(120, shift)}px`);
+    el.classList.add('is-marquee');
+  }
+}
+
+function setHudActorText(el, text) {
+  if (!el) return;
+  const next = text || '';
+  if (el.textContent !== next) el.textContent = next;
+  el.classList.remove('is-marquee');
+  el.style.removeProperty('--hud-mq-shift');
+  requestAnimationFrame(() => syncHudActorMarquee(el));
+}
+
 function renderStatus() {
   const snap = state.snapshot;
   const chip = $('statusMode');
@@ -1684,27 +1879,27 @@ function renderStatus() {
     deckEl.textContent = String(rs ? rs.deckCount : 0);
     roundEl.textContent = `回放 ${state.replay.cursor}/${state.replay.total}`;
     const cur = rs && rs.players ? rs.players[rs.currentPlayer] : null;
-    actorEl.textContent = cur ? cur.generalName : '';
+    setHudActorText(actorEl, cur ? cur.generalName : '');
     phaseEl.textContent = rs ? (rs.finished ? '回放结束' : rs.phaseName || '') : '';
     return;
   }
   if (!snap) {
     deckEl.textContent = '0';
     roundEl.textContent = '等待开局';
-    actorEl.textContent = '';
+    setHudActorText(actorEl, '');
     phaseEl.textContent = '';
     return;
   }
   deckEl.textContent = String(snap.deckCount ?? 0);
   if (snap.finished) {
     roundEl.textContent = '对局结束';
-    actorEl.textContent = snap.winnerText || '';
+    setHudActorText(actorEl, snap.winnerText || '');
     phaseEl.textContent = '';
     return;
   }
   const cur = snap.players && snap.players[snap.currentPlayer];
   roundEl.textContent = `第 ${snap.turnNumber} 回合`;
-  actorEl.textContent = cur ? `${cur.generalName}${cur.isLord ? '（主公）' : ''}` : '';
+  setHudActorText(actorEl, cur ? `${cur.generalName}${cur.isLord ? '（主公）' : ''}` : '');
   phaseEl.textContent = snap.phaseName || '';
 }
 
@@ -1787,6 +1982,15 @@ function phaseChipHtml(p, snap) {
   return `<div class="seat-phase" data-phase="${info.key}" role="status">${esc(info.name)}</div>`;
 }
 
+// 官方动态血色：1 血及以下警示红 / 2 血或半血以下金黄 / 其余健康翠绿
+function hpStateClass(hp, maxHp) {
+  const cur = Math.max(0, Number(hp) || 0);
+  const max = Math.max(1, Number(maxHp) || 1);
+  if (cur <= 1) return 'hp-critical';
+  if (cur === 2 || cur / max <= 0.5) return 'hp-warn';
+  return 'hp-healthy';
+}
+
 function seatHtml(p, snap, humanSeat) {
   const kg = KINGDOM_CLASS[p.kingdom] || 'kg-qun';
   const pips = [];
@@ -1824,7 +2028,7 @@ function seatHtml(p, snap, humanSeat) {
         <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
       </div>
       ${roleText(p, snap, humanSeat)}
-      <div class="seat-hp">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}</div>
+      <div class="seat-hp ${hpStateClass(p.hp, p.maxHp)}">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}</div>
       ${skills ? `<div class="seat-skills">${skills}</div>` : ''}
       ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
     </div>
@@ -2141,14 +2345,34 @@ function seatRelIndex(seat, humanSeat, n) {
   return ((seat - humanSeat) % n + n) % n;
 }
 
-// 依据牌桌可用宽高计算角色框宽度：顶行 3~5 人 + 两侧列永不重叠，且给中央出牌区与 HUD 留白
-function computeSeatWidth(others) {
+function hudMetrics() {
+  const table = $('table');
   const layer = $('seats');
-  if (!layer) return 0;
+  const hud = $('tableHud');
+  if (!table || !layer || !hud) return null;
+  const tr = table.getBoundingClientRect();
+  const lr = layer.getBoundingClientRect();
+  const hr = hud.getBoundingClientRect();
+  if (!tr.width || !tr.height || !lr.width || !hr.width) return null;
+  return {
+    left: hr.left - lr.left,
+    top: hr.top - tr.top,
+    bottom: hr.bottom - tr.top,
+    width: hr.width,
+  };
+}
+
+// 依据牌桌可用宽高计算角色框宽度与顶行布局方案：
+// - 顶部角色行距牌桌上边缘 == 左右列角色距牌桌左右边缘（统一 --table-edge-gap）
+// - 桌面宽屏：顶行落在左列右侧与右上角 HUD 左侧之间的水平安全带上，避免遮挡 HUD
+// - 牌桌过窄放不下可读顶行 / 窄屏（<=700px）：统一抬高四边边距到 HUD 下沿之下，顶行居中于列间
+function seatLayoutMetrics(others) {
+  const layer = $('seats');
+  if (!layer) return null;
   const plan = seatPlanFor(others);
   const W = layer.clientWidth;
   const H = layer.clientHeight;
-  if (!W || !H) return 0;
+  if (!W || !H) return null;
   const cs = getComputedStyle(layer);
   const padL = parseFloat(cs.paddingLeft) || 0;
   const padR = parseFloat(cs.paddingRight) || 0;
@@ -2158,99 +2382,100 @@ function computeSeatWidth(others) {
   const rowGap = parseFloat(cs.rowGap) || 0;
   const vw = window.innerWidth || 1440;
   const compact = others >= 5;
-  // 基础上限与需求一致：一至五人 clamp(115px, 10vw, 148px)；六至八人 clamp(92px, 8.2vw, 124px)
   const cssCap = compact
     ? Math.min(124, Math.max(92, vw * 0.082))
     : Math.min(148, Math.max(115, vw * 0.1));
   const sideCols = (plan.left ? 1 : 0) + (plan.right ? 1 : 0);
   const topCount = Math.max(1, plan.top || 1);
-  const topGap = Math.max(8, Math.min(18, vw * 0.012));
-  const availW = W - padL - padR - sideCols * colGap;
-  const fitW = (availW - (topCount - 1) * topGap) / (topCount + sideCols);
-  // 顶行容器宽度锁定 min(86%, 760px)：按顶行可用宽度再收敛座位宽度，保证 4~5 人顶行不溢出/不重叠
-  const col2Est = Math.max(0, W - padL - padR - sideCols * (fitW + colGap));
-  const topRowW = Math.min(760, col2Est * 0.86);
-  const fitTopW = topRowW > 0 ? (topRowW - (topCount - 1) * topGap) / topCount : fitW;
-  const fitAll = Math.min(fitW, fitTopW);
-  const availH = H - padT - padB;
-  // 顶行高度（3/4 比例）+ 下方阶段胶囊不超过可用高度的 46%，给中央出牌区留白
-  const topMaxH = Math.max(96, availH * 0.46);
-  const fitH = topMaxH / (4 / 3);
-  const sideMaxH = Math.max(96, availH - topMaxH - rowGap - 24);
-  const fitHSide = sideMaxH / (4 / 3);
-  const w = Math.max(44, Math.min(cssCap, fitAll, fitH, fitHSide));
-  return Math.floor(w * 10) / 10;
+  const topZone = $('seatTop');
+  const gapCss = topZone ? parseFloat(getComputedStyle(topZone).columnGap) || 0 : 0;
+  const topGap = gapCss > 0 ? gapCss : Math.max(8, Math.min(18, vw * 0.012));
+  const fitHeightW = (availH) => {
+    const topMaxH = Math.max(96, availH * 0.46);
+    const fitH = topMaxH / (4 / 3);
+    const sideMaxH = Math.max(96, availH - topMaxH - rowGap - 24);
+    const fitHSide = sideMaxH / (4 / 3);
+    return Math.min(fitH, fitHSide);
+  };
+  const contentW = Math.max(0, W - padL - padR);
+  const needW = topCount * 60 + (topCount - 1) * topGap;
+  const solveW = (padX, topRowW, availH) => {
+    const fitHW = fitHeightW(availH);
+    const availW = W - padX * 2 - sideCols * colGap;
+    const fitW = (availW - (topCount - 1) * topGap) / (topCount + sideCols);
+    const fitTopW = topRowW > 0 ? (topRowW - (topCount - 1) * topGap) / topCount : fitW;
+    const w = Math.max(44, Math.min(cssCap, fitW, fitTopW, fitHW));
+    return Math.floor(w * 10) / 10;
+  };
+  const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 700px)').matches;
+  if (narrow) {
+    // 窄屏：CSS 已把四边边距统一抬到紧凑 HUD 下方；顶行横跨整个内容宽度并严格居中于牌桌中轴线
+    const topW = Math.floor(Math.min(760, contentW));
+    const w = solveW(padL, topW, H - padT - padB);
+    return { w, mode: 'stacked', edgeGap: null, topW };
+  }
+  const hud = hudMetrics();
+  const desiredTopW = Math.min(760, contentW * 0.86);
+  if (hud) {
+    // 顶行绝对居中 => 左右各占 W/2；右侧必须避开紧凑 HUD 左边界 12px
+    const halfLimit = hud.left - 12 - W / 2;
+    const allowedW = Math.max(0, Math.min(desiredTopW, halfLimit * 2));
+    if (allowedW >= needW) {
+      const topW = Math.max(1, Math.floor(allowedW));
+      const w = solveW(padL, topW, H - padT - padB);
+      return { w, mode: 'top', edgeGap: null, topW };
+    }
+    // 牌桌过窄放不下居中顶行：四边统一抬高到紧凑 HUD 下沿 + 10px（仍严格相等），顶行在 HUD 下方横跨内容宽度居中
+    const edgeGap = Math.ceil(hud.bottom + 10);
+    const topW = Math.floor(Math.min(760, W - edgeGap * 2));
+    const w = solveW(edgeGap, topW, H - edgeGap - edgeGap);
+    return { w, mode: 'below-hud', edgeGap, topW };
+  }
+  const topW = Math.max(1, Math.floor(desiredTopW));
+  const w = solveW(padL, topW, H - padT - padB);
+  return { w, mode: 'top', edgeGap: null, topW };
 }
 
 function applySeatSizing(others) {
   const layer = $('seats');
-  if (!layer) return;
-  const w = computeSeatWidth(others);
-  if (w > 0) layer.style.setProperty('--seat-w', `${w}px`);
+  const table = $('table');
+  const topZone = $('seatTop');
+  if (!layer || !table) return;
+  // 复位上一轮 JS 写入的内联覆盖，按基础 --table-edge-gap 重新测算
+  table.style.removeProperty('--table-edge-gap');
+  if (topZone) {
+    topZone.style.width = '';
+    topZone.style.marginLeft = '';
+    topZone.style.justifySelf = '';
+    topZone.style.gridColumn = '';
+  }
+  let m = seatLayoutMetrics(others);
+  if (!m) return;
+  if (m.mode === 'below-hud' && m.edgeGap > 0) {
+    table.style.setProperty('--table-edge-gap', `${m.edgeGap}px`);
+    m = seatLayoutMetrics(others) || m;
+  }
+  if (m.w > 0) layer.style.setProperty('--seat-w', `${m.w}px`);
   layer.classList.toggle('compact', others >= 5);
+  if (topZone) {
+    // 顶行始终横跨三列（HUD 之下 / 牌桌中轴线居中），JS 只写入精确宽度（避开紧凑 HUD 或精确居中）
+    topZone.style.gridColumn = '1 / -1';
+    topZone.style.justifySelf = 'center';
+    topZone.style.marginLeft = '0';
+    if (m.topW > 0) topZone.style.width = `${m.topW}px`;
+  }
 }
 
 let seatLayoutRaf = 0;
 let seatResizeObserver = null;
 
-// 中央出牌安全带：夹在顶部角色行底边之下、底部操作条顶边之上，绝不侵入顶部角色框高度区域
+// 中央出牌轨道与横幅舞台统一采用固定 CSS 几何（left 50% / top 53% / min(82%, 680px) × 122px），
+// 不再随座位或操作条变化重算 top / width，避免轨道在连续出牌时产生任何像素抖动
 function layoutCenterStage() {
-  const table = $('table');
   const stage = $('centerStage');
-  if (!table || !stage) return;
-  const tr = table.getBoundingClientRect();
-  if (!tr.width || !tr.height) return;
-  const topSeats = Array.from(table.querySelectorAll('#seatTop .seat'));
-  const sideSeats = Array.from(table.querySelectorAll('#seatLeft .seat, #seatRight .seat'));
-  if (!topSeats.length && !sideSeats.length) {
-    stage.style.top = '';
-    stage.style.width = '';
-    return;
-  }
-  // 1) 顶部安全线：顶行座位（含下方阶段胶囊）最低边 + 14px 间距
-  let topBottom = 0;
-  for (const el of topSeats) {
-    const r = el.getBoundingClientRect();
-    if (r.height) topBottom = Math.max(topBottom, r.bottom);
-    const ph = el.querySelector('.seat-phase');
-    if (ph) {
-      const pr = ph.getBoundingClientRect();
-      if (pr.height) topBottom = Math.max(topBottom, pr.bottom);
-    }
-  }
-  const topSafe = Math.max(8, topBottom - tr.top + 14);
-  // 2) 底部安全线：悬浮操作条（提示条 / 确认取消按钮）顶边 - 12px
-  let bottomSafe = tr.height - 12;
-  const overlay = $('dockOverlay');
-  if (overlay) {
-    const or = overlay.getBoundingClientRect();
-    if (or.height > 0) bottomSafe = Math.min(bottomSafe, or.top - tr.top - 12);
-  }
-  // 3) 垂直居中于安全带（唯一单行出牌轨道，无额外展示行预留）
-  const stageH = stage.offsetHeight || 120;
-  const revealReserve = 8;
-  const minY = topSafe + stageH / 2;
-  const maxY = bottomSafe - stageH / 2 - revealReserve;
-  const y = maxY > minY ? Math.max(minY, Math.min(maxY, (minY + maxY) / 2)) : minY;
-  stage.style.top = `${Math.round(y)}px`;
-
-  // 4) 水平安全带：若左右列座位与队列垂直范围相交，收敛队列宽度避免压到两侧角色框
-  const bandTop = tr.top + y - stageH / 2;
-  const bandBottom = tr.top + y + stageH / 2;
-  let leftBound = tr.left;
-  let rightBound = tr.right;
-  for (const el of sideSeats) {
-    const r = el.getBoundingClientRect();
-    if (!r.width || r.bottom <= bandTop || r.top >= bandBottom) continue;
-    if (r.left < tr.left + tr.width / 2) leftBound = Math.max(leftBound, r.right + 14);
-    else rightBound = Math.min(rightBound, r.left - 14);
-  }
-  const centerX = tr.left + tr.width / 2;
-  const half = Math.min(centerX - leftBound, rightBound - centerX);
-  const maxW = Math.floor(Math.max(0, half * 2));
-  const cssMax = Math.min(tr.width * 0.94, 820);
-  const w = Math.max(200, Math.min(cssMax, maxW > 0 ? maxW : cssMax));
-  stage.style.width = `${Math.round(w)}px`;
+  if (!stage) return;
+  if (stage.style.top) stage.style.removeProperty('top');
+  if (stage.style.width) stage.style.removeProperty('width');
 }
 
 function scheduleSeatLayout() {
@@ -2282,7 +2507,7 @@ function createSeatEl(p, snap, humanSeat) {
   const el = document.createElement('div');
   el.className = 'seat';
   el.dataset.seat = String(p.seat);
-  if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current');
+  if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current', 'is-active-turn');
   if (!p.alive) el.classList.add('dead');
   if (p.alive && p.hp <= 1) el.classList.add('low-hp');
   const artUrl = generalArtUrl(p.generalId);
@@ -2327,6 +2552,12 @@ function renderSeats() {
   if (!snap) {
     layer.style.removeProperty('--seat-w');
     layer.classList.remove('compact');
+    const tableEl = $('table');
+    if (tableEl) tableEl.style.removeProperty('--table-edge-gap');
+    topZone.style.width = '';
+    topZone.style.marginLeft = '';
+    topZone.style.justifySelf = '';
+    topZone.style.gridColumn = '';
     return;
   }
   const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : -1;
@@ -2352,6 +2583,26 @@ function renderSeats() {
 }
 
 // 左下角：本人装备区（纯 4 行：武器/防具/+1马/-1马）与独立判定区（乐/兵/闪电徽章）
+// 左下角本人装备区：按槽位 key 复用持久 DOM 节点，选中/取消只切换 class，
+// 从而让金色高亮、微右移与选中角标只走 transform / opacity 合成动画。
+const equipSlotEls = new Map(); // slot.key -> { el, sig, card }
+
+function createEquipSlotEl(slot) {
+  const el = document.createElement('div');
+  el.dataset.slotKey = slot.key;
+  el.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    onEquipSlotClick(slot.key);
+  });
+  el.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (el.tagName === 'BUTTON' || !el.classList.contains('equip-selectable')) return;
+    ev.preventDefault();
+    onEquipSlotClick(slot.key);
+  });
+  return el;
+}
+
 function renderSelfZone() {
   const equipsEl = $('selfEquips');
   const judgeEl = $('selfJudges');
@@ -2359,6 +2610,7 @@ function renderSelfZone() {
   const snap = state.snapshot;
   const p = snap && snap.humanSeat >= 0 ? snap.players[snap.humanSeat] : null;
   if (!p) {
+    equipSlotEls.clear();
     equipsEl.innerHTML = EQUIP_SLOTS.map(
       (slot) =>
         `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`
@@ -2370,42 +2622,74 @@ function renderSelfZone() {
     return;
   }
   const equips = p.equips || [];
-  equipsEl.innerHTML = EQUIP_SLOTS.map((slot) => {
-    const card = equips.find((c) => slot.cats.includes(Number(c.category)));
-    if (!card) {
-      return `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`;
-    }
-    const label = `${card.typeName || ''} ${card.suitSymbol || ''}${card.rankName || ''}`.trim();
-    const inner =
-      `<span class="slot-label">${slot.label}</span>` +
-      `<span class="slot-card">${esc(card.typeName || '')}</span>` +
-      `<span class="slot-meta">${esc(card.suitSymbol || '')}${esc(card.rankName || '')}</span>`;
-    if (slot.key === 'weapon') {
-      const info = weaponSkillInfo(card);
-      if (info) {
-        const cls = `self-equip filled weapon${info.usable ? ' usable' : ''}${info.active ? ' active' : ''}`;
-        const stateText = info.active
-          ? '已选中 · 请选择手牌与目标后点击【确认】，再次点击武器槽或【取消】退出'
-          : info.usable
-            ? '可发动 · 点击武器槽发动技能'
-            : '当前不可发动 / 非当前时机';
-        return (
-          `<button type="button" class="${cls}" data-weapon-skill="${esc(info.id)}"` +
-          ` data-tip-title="${esc(card.typeName || '武器')}" data-tip-desc="${esc(info.desc || '')}"` +
-          ` data-tip-state="${esc(stateText)}" data-tip-state-locked="${info.usable ? '0' : '1'}"` +
-          ` aria-pressed="${info.active ? 'true' : 'false'}" title="${esc(card.label || label)}">${inner}</button>`
-        );
+  EQUIP_SLOTS.forEach((slot, idx) => {
+    const card = equips.find((c) => slot.cats.includes(Number(c.category))) || null;
+    const info = card && slot.key === 'weapon' ? weaponSkillInfo(card) : null;
+    const sig = `${card ? card.id : 'empty'}|${info ? `${info.usable ? 'u' : '-'}${info.active ? 'a' : '-'}` : ''}`;
+    let entry = equipSlotEls.get(slot.key);
+    if (!entry || entry.sig !== sig || entry.isButton !== Boolean(info)) {
+      // 槽位内容变化（装备/替换/被弃置）时先移除旧节点，避免残留旧装备的选中态 DOM。
+      if (entry && entry.el) entry.el.remove();
+      const el = createEquipSlotEl(slot);
+      el.dataset.slotKey = slot.key;
+      if (info) el.type = 'button';
+      if (!card) {
+        delete el.dataset.cardId;
+        el.className = 'self-equip empty';
+        el.innerHTML = `<span class="slot-label">${slot.label}</span><span class="slot-card">—</span>`;
+      } else {
+        const label = `${card.typeName || ''} ${card.suitSymbol || ''}${card.rankName || ''}`.trim();
+        el.dataset.cardId = String(card.id);
+        const inner =
+          `<span class="slot-label">${slot.label}</span>` +
+          `<span class="slot-card">${esc(card.typeName || '')}</span>` +
+          `<span class="slot-meta">${esc(card.suitSymbol || '')}${esc(card.rankName || '')}</span>`;
+        if (info) {
+          const stateText = info.active
+            ? '已选中 · 请选择手牌或目标后点击【确认】，再次点击武器槽或【取消】退出'
+            : info.usable
+              ? '可发动 · 点击武器槽发动技能'
+              : '当前不可发动 / 非当前时机';
+          el.className = `self-equip filled weapon${info.usable ? ' usable' : ''}${info.active ? ' active' : ''}`;
+          el.dataset.weaponSkill = info.id;
+          el.setAttribute('data-tip-title', card.typeName || '武器');
+          el.setAttribute('data-tip-desc', info.desc || '');
+          el.setAttribute('data-tip-state', stateText);
+          el.setAttribute('data-tip-state-locked', info.usable ? '0' : '1');
+          el.setAttribute('aria-pressed', info.active ? 'true' : 'false');
+          el.title = card.label || label;
+        } else {
+          delete el.dataset.weaponSkill;
+          el.removeAttribute('data-tip-title');
+          el.removeAttribute('data-tip-desc');
+          el.removeAttribute('data-tip-state');
+          el.removeAttribute('data-tip-state-locked');
+          el.className = `self-equip filled ${slot.key}`;
+          el.title = card.label || label;
+        }
+        el.innerHTML = inner;
       }
+      entry = { el, sig, card, isButton: Boolean(info) };
+      equipSlotEls.set(slot.key, entry);
+    } else {
+      entry.card = card;
     }
-    return `<div class="self-equip filled ${slot.key}" title="${esc(card.label || label)}">${inner}</div>`;
-  }).join('');
-  // 武器槽点击：进入武器技能交互流程（再次点击或点取消退出）
-  equipsEl.querySelectorAll('[data-weapon-skill]').forEach((btn) => {
-    btn.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      onWeaponSlotClick(btn.dataset.weaponSkill || '');
-    });
+    const at = equipsEl.children[idx];
+    if (at !== entry.el) equipsEl.insertBefore(entry.el, at || null);
   });
+  for (const [key, entry] of Array.from(equipSlotEls.entries())) {
+    if (EQUIP_SLOTS.some((s) => s.key === key)) continue;
+    entry.el.remove();
+    equipSlotEls.delete(key);
+  }
+  // 只保留当前 4 个槽位节点（keepEls），任何历史残留 / 重复节点一律移除，
+  // 确保每个装备类别永远只有一行，不会出现 5 行或重复的 +1 马槽。
+  const keepEls = new Set();
+  for (const entry of equipSlotEls.values()) keepEls.add(entry.el);
+  for (const child of Array.from(equipsEl.children)) {
+    if (!keepEls.has(child)) child.remove();
+  }
+  applyEquipSlotStates();
   // 判定区完全独立于装备区：有延时锦囊时显示独立图标徽章，无判定牌时整体隐藏。
   if (judgeEl) {
     const judges = p.judgeZone || [];
@@ -2430,13 +2714,14 @@ function renderSelfHero() {
   if (!p) {
     host.classList.add('empty', 'no-art');
     host.removeAttribute('data-seat');
-    host.classList.remove('current', 'dead', 'low-hp');
+    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn');
     if (art) art.removeAttribute('src');
     $('selfKingdom').className = 'kingdom';
     $('selfKingdom').textContent = '';
     $('selfName').textContent = '未上阵';
     $('selfRole').className = 'seat-role unknown';
     $('selfRole').textContent = '—';
+    $('selfHp').className = 'seat-hp hero-hp';
     $('selfHp').innerHTML = '';
     const emptyHand = $('selfHand');
     if (emptyHand) {
@@ -2450,7 +2735,9 @@ function renderSelfHero() {
   }
   host.classList.remove('empty');
   host.dataset.seat = String(p.seat);
-  host.classList.toggle('current', Boolean(p.isCurrent && p.alive && !snap.finished));
+  const isActiveTurn = Boolean(p.isCurrent && p.alive && !snap.finished);
+  host.classList.toggle('current', isActiveTurn);
+  host.classList.toggle('is-active-turn', isActiveTurn);
   host.classList.toggle('dead', !p.alive);
   host.classList.toggle('low-hp', Boolean(p.alive && p.hp <= 1));
   host.classList.remove('human');
@@ -2473,7 +2760,9 @@ function renderSelfHero() {
     p.alive && Number(p.attackRange) > 1
       ? `<span class="seat-range" title="攻击范围 ${p.attackRange}">攻 ${p.attackRange}</span>`
       : '';
-  $('selfHp').innerHTML = `${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}`;
+  const selfHpEl = $('selfHp');
+  selfHpEl.className = `seat-hp hero-hp ${hpStateClass(p.hp, p.maxHp)}`;
+  selfHpEl.innerHTML = `${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}`;
   const handEl = $('selfHand');
   if (handEl) {
     handEl.innerHTML = handCountHtml(p.handCount);
@@ -2559,6 +2848,13 @@ function humanHand() {
   return (p && p.hand) || [];
 }
 
+function humanEquips() {
+  const snap = state.snapshot;
+  if (!snap || snap.humanSeat < 0) return [];
+  const p = snap.players[snap.humanSeat];
+  return (p && p.equips) || [];
+}
+
 function isHumanPending() {
   const snap = state.snapshot;
   const pend = state.pending;
@@ -2620,6 +2916,87 @@ function playableSets() {
     for (const id of a.cardIds || []) playableCards.add(id);
   }
   return { playableCards };
+}
+
+// ---------------------------------------------------------------------------
+// 本人装备区（左下角 4 个装备槽）统一选牌：与底部手牌共用同一份 state.selectedCards
+// ---------------------------------------------------------------------------
+// 返回 null 表示当前不是可选择装备区牌的请求；allowed 为当前合法候选牌 ID 集合。
+function equipSelectionContext() {
+  const pend = state.pending;
+  const snap = state.snapshot;
+  if (state.replay.active || !snap || snap.finished || !pend || !isHumanPending()) return null;
+  if (pend.kind === 'play_action') {
+    if (state.armedSkill) {
+      const sk = state.armedSkill;
+      const allowed = sk.conversion ? skillCardCheck(sk).allowed : new Set(sk.cardIds || []);
+      return { mode: 'play', allowed, armed: true };
+    }
+    return { mode: 'play', allowed: playableSets().playableCards, armed: false };
+  }
+  if (pend.kind === 'ask_card') {
+    const maxCards = Math.max(1, Number(pend.maxCards) || 1);
+    return {
+      mode: 'ask_card',
+      allowed: new Set((pend.cards || []).map((c) => c.id)),
+      armed: false,
+      multi: maxCards > 1,
+    };
+  }
+  if (pend.kind === 'choose_cards' || pend.kind === 'discard') {
+    // 五谷丰登 / 观星等由牌桌中央浮层接管，底部手牌静默展示，装备槽不参与。
+    if (pickerSpec(pend)) return null;
+    return { mode: pend.kind, allowed: new Set((pend.cards || []).map((c) => c.id)), armed: false };
+  }
+  return null;
+}
+
+function equipSlotIsSelectable(card, slot, ctx) {
+  if (!card || !ctx || !ctx.allowed || !ctx.allowed.has(card.id)) return false;
+  // 空闲出牌阶段：可发动的武器主动技拥有点击优先权（由 onEquipSlotClick 触发武器技能）。
+  if (ctx.mode === 'play' && !ctx.armed && slot.key === 'weapon') {
+    const info = weaponSkillInfo(card);
+    if (info && info.usable) return false;
+  }
+  return true;
+}
+
+// 只切换 class / ARIA，不重建节点：选中微偏移与金色角标由 CSS transform / opacity 完成。
+function applyEquipSlotStates() {
+  const ctx = equipSelectionContext();
+  const selecting = Boolean(ctx && ctx.allowed);
+  const pend = state.pending;
+  // 无懈可击等纯手牌响应：装备槽整体压暗，明确不可选。
+  const handOnlyPick = Boolean(pend && pend.kind === 'ask_wuxie' && isHumanPending());
+  for (const slot of EQUIP_SLOTS) {
+    const entry = equipSlotEls.get(slot.key);
+    if (!entry) continue;
+    const el = entry.el;
+    const card = entry.card || null;
+    if (!card) {
+      el.classList.remove('equip-selectable', 'equip-selected', 'equip-locked');
+      continue;
+    }
+    const info = slot.key === 'weapon' ? weaponSkillInfo(card) : null;
+    const selectable = equipSlotIsSelectable(card, slot, ctx);
+    const selected = selectable && state.selectedCards.includes(card.id);
+    const usableIdleWeapon = Boolean(info && info.usable && ctx && ctx.mode === 'play' && !ctx.armed);
+    const activeWeapon = Boolean(info && info.active);
+    const locked = !selectable && !selected && !usableIdleWeapon && !activeWeapon && (selecting || handOnlyPick);
+    el.classList.toggle('equip-selectable', selectable);
+    el.classList.toggle('equip-selected', selected);
+    el.classList.toggle('equip-locked', locked);
+    if (el.tagName !== 'BUTTON') {
+      if (selectable) {
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+      } else {
+        el.removeAttribute('role');
+        el.removeAttribute('tabindex');
+      }
+    }
+    el.setAttribute('aria-pressed', selected || activeWeapon ? 'true' : 'false');
+  }
 }
 
 function makeCardEl(card, opts) {
@@ -2945,7 +3322,7 @@ function renderPrompt() {
   if (pend.kind === 'play_action' && isHuman) {
     extra = state.armedSkill
       ? `已选择【${state.armedSkill.skillName || skillShortName(state.armedSkill)}】：完成选牌/目标后点击【确认】。`
-      : '点击手牌、右下角技能按钮或左下角武器槽，再在牌桌或本人角色框点选目标，最后点击【确认】。';
+      : '点击手牌或左下角装备槽选牌、右下角技能按钮或可发动的武器槽，再在牌桌或本人角色框点选目标，最后点击【确认】。';
   }
   if (pend.kind === 'choose_target' && isHuman) {
     extra = '在牌桌或其他角色、本人角色框上点击目标，再次点击可取消，选好后点击【确认】。';
@@ -3672,7 +4049,8 @@ function renderActions() {
         if (!rc.ok) {
           if (rc.min > 0) {
             const need = rc.min === rc.max ? String(rc.min) : `${rc.min}~${rc.max}`;
-            hint = `请选择 ${need} 张手牌${state.selectedCards.length ? `（已选 ${state.selectedCards.length}）` : ''} · 【${sk.skillName || skillShortName(sk)}】`;
+            const equipChoices = humanEquips().some((c) => rc.allowed.has(c.id));
+            hint = `请选择 ${need} 张${equipChoices ? '牌（手牌或左下角装备槽）' : '手牌'}${state.selectedCards.length ? `（已选 ${state.selectedCards.length}）` : ''} · 【${sk.skillName || skillShortName(sk)}】`;
           } else {
             hint = `点击【确认】发动【${sk.skillName || skillShortName(sk)}】`;
           }
@@ -3688,7 +4066,7 @@ function renderActions() {
           confirmEnabled = true;
         }
       } else if (!state.selectedCards.length) {
-        hint = '点击手牌选择要使用的牌，或点击右下角技能按钮';
+        hint = '点击手牌或左下角可选的装备槽选择要使用的牌，或点击右下角技能按钮';
       } else if (!matched.length) {
         hint = '该牌当前无法使用';
       } else if (info.active) {
@@ -3747,7 +4125,7 @@ function renderActions() {
           ready: ok,
           cancelShow: Boolean(pend.canCancel),
           cancelEnabled: Boolean(pend.canCancel),
-          hint: ok ? `已选择 ${n} 张 · 点击【确认】打出${req}` : `请选择 1~${maxCards} 张手牌打出${req}${n ? `（已选 ${n}）` : ''}`,
+          hint: ok ? `已选择 ${n} 张 · 点击【确认】打出${req}` : `请选择 1~${maxCards} 张牌打出${req}${n ? `（已选 ${n}）` : ''}`,
         });
       } else {
         const cardCount = (pend.cards || []).length;
@@ -4012,6 +4390,46 @@ function onWeaponSlotClick(skillId) {
   armViewAsSkill(skillId, weaponName, meta.desc || '', actions);
 }
 
+// 点击左下角装备槽：统一入口。
+// 1) 空闲出牌阶段且该武器可发动主动技（如丈八蛇矛）→ 触发武器技能；
+// 2) 已激活武器主动技时再次点击该槽 → 退出技能状态；
+// 3) 其余情况只作为统一选牌：仅当卡牌位于当前合法候选集合中，才加入/移出 state.selectedCards。
+function onEquipSlotClick(slotKey) {
+  const snap = state.snapshot;
+  const pend = state.pending;
+  if (!snap || !pend || state.replay.active || snap.finished || snap.humanSeat < 0) return;
+  if (pend.player !== snap.humanSeat) return;
+  const human = snap.players && snap.players[snap.humanSeat];
+  if (!human) return;
+  const slot = EQUIP_SLOTS.find((s) => s.key === slotKey);
+  if (!slot) return;
+  const card = (human.equips || []).find((c) => slot.cats.includes(Number(c.category)));
+  if (!card) return;
+  const ctx = equipSelectionContext();
+  if (pend.kind === 'play_action' && ctx && ctx.mode === 'play') {
+    if (!ctx.armed) {
+      const info = weaponSkillInfo(card);
+      if (info && info.usable) {
+        onWeaponSlotClick(info.id);
+        return;
+      }
+    } else if (slot.key === 'weapon') {
+      const info = weaponSkillInfo(card);
+      if (info && info.active) {
+        onWeaponSlotClick(info.id);
+        return;
+      }
+    }
+  }
+  if (!equipSlotIsSelectable(card, slot, ctx)) return;
+  // 丈八蛇矛的“两张手牌当杀”不可混入装备牌：此时点击合法装备牌直接按单张响应提交。
+  if (ctx.mode === 'ask_card' && ctx.multi) {
+    advance({ type: 'respond_card', cardIds: [card.id] });
+    return;
+  }
+  onCardClick(card.id, ctx.mode);
+}
+
 function onCardClick(cardId, mode) {
   const pend = state.pending;
   if (!pend || !isHumanPending()) return;
@@ -4034,7 +4452,7 @@ function onCardClick(cardId, mode) {
             if (rc.max <= 1) {
               state.selectedCards = [cardId];
             } else {
-              showToast(`最多选择 ${rc.max} 张手牌`, 'error');
+        showToast(`最多选择 ${rc.max} 张牌`, 'error');
               return;
             }
           } else {
@@ -4148,7 +4566,7 @@ function onConfirm() {
     const info = targetInfo();
     if (!rc.ok) {
       const need = rc.min === rc.max ? String(rc.min) : `${rc.min}~${rc.max}`;
-      showToast(rc.min > 0 ? `请选择 ${need} 张手牌` : '当前选择不合法', 'error');
+      showToast(rc.min > 0 ? `请选择 ${need} 张牌` : '当前选择不合法', 'error');
       return;
     }
     if (info.active && !info.complete) {
@@ -4512,5 +4930,5 @@ boot().catch((err) => {
 
 // 自动化验收钩子：仅在 URL 带 ?laneDebug=1 时暴露轨道内部接口（正常页面不生效）
 if (new URLSearchParams(location.search).has('laneDebug')) {
-  window.__sgsLane = { enqueueEntityCard, layoutLane, startLaneFade, state };
+  window.__sgsLane = { enqueueEntityCard, layoutLane, startLaneFade, spawnTargetLines, drawTargetLine, clearTargetLines, hpStateClass, renderSeats, renderSelfHero, renderStatus, setHudActorText, state };
 }

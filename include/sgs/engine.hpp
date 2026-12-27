@@ -131,9 +131,12 @@ public:
     bool isLord(int seat) const;
     bool hasSkill(int seat, std::string_view skillId) const;
     int aliveCount() const;
-    int distance(int from, int to) const;
-    bool inAttackRange(int from, int to) const;
-    int attackRangeOf(int seat) const;
+    // `ignoredFromEquip` pretends that equipment card owned by `from` is no
+    // longer in the equipment zone (used when a view-as skill turns one of the
+    // user's own equipment cards into a card that is being used right now).
+    int distance(int from, int to, int ignoredFromEquip = -1) const;
+    bool inAttackRange(int from, int to, int ignoredFromEquip = -1) const;
+    int attackRangeOf(int seat, int ignoredEquip = -1) const;
     int nextAlive(int from) const;
     int weaponCardId(int seat) const;
     int equipOfCategory(int seat, CardCategory category) const;
@@ -181,7 +184,8 @@ public:
                            int target = -1, int cardType = -1, bool canCancel = false);
     Task<std::vector<int>> askDiscard(int seat, int count, const std::string& title,
                                       const std::string& prompt, const std::string& skillId,
-                                      const std::string& purpose, bool allowEquip, bool canCancel);
+                                      const std::string& purpose, bool allowEquip, bool canCancel,
+                                      int excludedEquipCard = -1);
     Task<void> loseHp(int seat, int amount);
     Task<void> dealDamage(int target, int amount, const DamageInfo& info);
     Task<JudgeResult> judge(int owner, const std::string& reason);
@@ -228,6 +232,13 @@ private:
     void afterHandLoss(int seat);
     void afterEquipLoss(int seat);
     void moveHandCardsOut(int seat, const std::vector<int>& cardIds, Zone destZone, int destOwner);
+    // Moves a mix of hand and equipment cards owned by `seat` into destZone
+    // (Table / Discard), running the leave-hand / leave-equip bookkeeping.
+    void moveOwnCardsOut(int seat, const std::vector<int>& cardIds, Zone destZone);
+    // True when the standard view-as skill may convert a physical card that
+    // sits in the equipment zone (official rules: 武圣 / 急救 accept any red
+    // card from hand or equipment; 倾国 only accepts black hand cards).
+    static bool viewAsAllowsEquipZone(const std::string& skillId);
     int randomHandCard(int seat);
 
     // coroutine flow
@@ -245,7 +256,7 @@ private:
     std::vector<ActionOption> collectActiveSkills(int seat) const;
     void appendPlayActions(std::vector<ActionOption>& out, int seat, const std::vector<int>& physical,
                            CardType type, Suit suit, int rank, const std::string& skillId,
-                           std::size_t handAfter) const;
+                           std::size_t handAfter, int removedEquipCard = -1) const;
     bool interpretSelection(int seat, const std::vector<int>& cardIds, int requiredType, ViewAsUse use,
                             bool allowZhangba, std::string& skillId) const;
     bool isValidResponseCard(int seat, int cardId, int requiredType) const;

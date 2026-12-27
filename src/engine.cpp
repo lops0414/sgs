@@ -587,9 +587,10 @@ int Engine::weaponCardId(int seat) const {
     return equipOfCategory(seat, CardCategory::Weapon);
 }
 
-int Engine::attackRangeOf(int seat) const {
+int Engine::attackRangeOf(int seat, int ignoredEquip) const {
     const int wid = weaponCardId(seat);
-    return wid >= 0 ? weaponRange(card(wid).type) : 1;
+    if (wid < 0 || wid == ignoredEquip) return 1;
+    return weaponRange(card(wid).type);
 }
 
 int Engine::cardCountInZones(int seat) const {
@@ -606,7 +607,7 @@ bool Engine::isInEquip(int seat, int cardId) const {
     return seat >= 0 && seat < playerCount() && containsValue(players_[static_cast<std::size_t>(seat)].equips, cardId);
 }
 
-int Engine::distance(int from, int to) const {
+int Engine::distance(int from, int to, int ignoredFromEquip) const {
     const int n = playerCount();
     if (from < 0 || from >= n || to < 0 || to >= n || from == to || !alive(from) || !alive(to)) return 0;
     const int total = aliveCount();
@@ -623,13 +624,18 @@ int Engine::distance(int from, int to) const {
     int ccw = total - cw;
     int d = std::min(cw, ccw);
     if (hasSkill(from, "mashu")) d -= 1;
-    if (equipOfCategory(from, CardCategory::OffensiveHorse) >= 0) d -= 1;
+    const int offensiveHorse = equipOfCategory(from, CardCategory::OffensiveHorse);
+    if (offensiveHorse >= 0 && offensiveHorse != ignoredFromEquip) d -= 1;
     if (equipOfCategory(to, CardCategory::DefensiveHorse) >= 0) d += 1;
     return std::max(1, d);
 }
 
-bool Engine::inAttackRange(int from, int to) const {
-    return distance(from, to) <= attackRangeOf(from);
+bool Engine::inAttackRange(int from, int to, int ignoredFromEquip) const {
+    return distance(from, to, ignoredFromEquip) <= attackRangeOf(from, ignoredFromEquip);
+}
+
+bool Engine::viewAsAllowsEquipZone(const std::string& skillId) {
+    return skillId == "wusheng" || skillId == "jijiu";
 }
 
 int Engine::nextAlive(int from) const {
@@ -873,6 +879,23 @@ void Engine::moveHandCardsOut(int seat, const std::vector<int>& cardIds, Zone de
     if (hadCards && players_[static_cast<std::size_t>(seat)].hand.empty()) afterHandLoss(seat);
 }
 
+void Engine::moveOwnCardsOut(int seat, const std::vector<int>& cardIds, Zone destZone) {
+    if (seat < 0 || seat >= playerCount()) return;
+    if (destZone != Zone::Table && destZone != Zone::Discard) return;
+    std::vector<int> handCards;
+    std::vector<int> equipCards;
+    for (int id : cardIds) {
+        if (isInHand(seat, id)) handCards.push_back(id);
+        else if (isInEquip(seat, id)) equipCards.push_back(id);
+    }
+    if (!handCards.empty()) moveHandCardsOut(seat, handCards, destZone, -1);
+    for (int id : equipCards) {
+        if (!isInEquip(seat, id)) continue;
+        attachToZone(id, destZone, -1);
+        afterEquipLoss(seat);
+    }
+}
+
 int Engine::randomHandCard(int seat) {
     if (seat < 0 || seat >= playerCount()) return -1;
     auto& hand = players_[static_cast<std::size_t>(seat)].hand;
@@ -1110,9 +1133,8 @@ Task<void> Engine::runJudgePhase(int seat) {
         const std::string dname = cardTypeName(delayedType);
         emit(makeEvent(RenderEventType::Info, seat, player(seat).general.name + " 判定区里的【" + dname + "】开始结算"));
 
-        JudgeResult jr = co_await judge(seat, dname);
-        if (finished_ || !alive(seat)) co_return;
-
+        // 延时类锦囊在判定阶段的使用结算：先于“生效前”时机询问【无懈可击】，
+        // 若被抵消则直接置入弃牌堆，不亮出判定牌；否则才进行判定（鬼才/天妒）。
         CardUse use;
         use.user = seat;
         use.type = delayedType;
@@ -1122,12 +1144,15 @@ Task<void> Engine::runJudgePhase(int seat) {
         use.targets = {seat};
         const bool negated = co_await askWuxie(use, seat);
         if (finished_ || !alive(seat)) co_return;
-        // The delayed card may already be gone if the owner died (handled above).
         if (!containsValue(player(seat).judge, delayedId)) continue;
         if (negated) {
             attachToZone(delayedId, Zone::Discard, -1);
             continue;
         }
+
+        JudgeResult jr = co_await judge(seat, dname);
+        if (finished_ || !alive(seat)) co_return;
+        if (!containsValue(player(seat).judge, delayedId)) continue;
 
         if (delayedType == CardType::LeBuSiShu) {
             if (!jr.red) {

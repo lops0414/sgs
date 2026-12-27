@@ -31,7 +31,7 @@ std::string joinPlayerNames(const Engine& e, const std::vector<int>& seats) {
 
 void Engine::appendPlayActions(std::vector<ActionOption>& out, int seat, const std::vector<int>& physical,
                                CardType type, Suit suit, int rank, const std::string& skillId,
-                               std::size_t handAfter) const {
+                               std::size_t handAfter, int removedEquipCard) const {
     (void)suit;
     (void)rank;
     const PlayerState& p = player(seat);
@@ -56,13 +56,16 @@ void Engine::appendPlayActions(std::vector<ActionOption>& out, int seat, const s
             std::vector<int> targets;
             for (int t = 0; t < playerCount(); ++t) {
                 if (t == seat || !alive(t)) continue;
-                if (!inAttackRange(seat, t)) continue;
+                if (!inAttackRange(seat, t, removedEquipCard)) continue;
                 if (hasSkill(t, "kongcheng") && player(t).hand.empty()) continue;
                 targets.push_back(t);
             }
             if (targets.empty()) break;
-            bool fangtian = handAfter == 0 && weaponCardId(seat) >= 0 &&
-                            card(weaponCardId(seat)).type == CardType::FangTianHuaJi;
+            // 方天画戟 only triggers when the physical 【杀】 is the user's last hand card;
+            // a card converted from the equipment zone is never a hand card.
+            const int weaponId = weaponCardId(seat);
+            const bool fangtian = removedEquipCard < 0 && handAfter == 0 && weaponId >= 0 &&
+                                  weaponId != removedEquipCard && card(weaponId).type == CardType::FangTianHuaJi;
             if (!fangtian) {
                 for (int t : targets) makeOption({t});
             } else {
@@ -182,6 +185,26 @@ std::vector<ActionOption> Engine::collectPlayActions(int seat) const {
             appendPlayActions(out, seat, {id}, vt, c.suit, c.rank, sid, handAfter);
         }
     }
+    // View-as skills may also convert cards sitting in the equipment zone
+    // (武圣 red equipment -> 杀, 奇袭 black equipment -> 过河拆桥,
+    //  国色 diamond equipment -> 乐不思蜀). Using such a card removes it from
+    // the equipment zone before targets are checked, so weapon range / horse
+    // distance contributed by that very card no longer applies.
+    const std::size_t equipsSnapshot = p.equips.size();
+    for (std::size_t ei = 0; ei < equipsSnapshot; ++ei) {
+        const int id = p.equips[ei];
+        const Card c = card(id);
+        for (const std::string& sid : p.skills) {
+            auto it = skillIndex_.find(sid);
+            if (it == skillIndex_.end()) continue;
+            ISkill& sk = *skills_[static_cast<std::size_t>(it->second)];
+            const int viewed = sk.viewAs(*this, seat, c, ViewAsUse::Play, -1);
+            if (viewed < 0) continue;
+            const CardType vt = static_cast<CardType>(viewed);
+            if (vt == c.type) continue;
+            appendPlayActions(out, seat, {id}, vt, c.suit, c.rank, sid, handSize, id);
+        }
+    }
     return out;
 }
 
@@ -252,9 +275,11 @@ std::vector<ActionOption> Engine::collectActiveSkills(int seat) const {
         opt.label = "【" + def.name + "】" + def.description;
 
         if (sid == "zhiheng") {
+            // 制衡：弃置任意张牌（手牌或装备区），然后摸等量的牌。
             opt.cardIds = p.hand;
+            for (int id : p.equips) opt.cardIds.push_back(id);
             opt.minCards = 1;
-            opt.maxCards = static_cast<int>(p.hand.size());
+            opt.maxCards = static_cast<int>(opt.cardIds.size());
         } else if (sid == "kurou") {
             // no cost
         } else if (sid == "qingnang") {
@@ -321,12 +346,17 @@ bool Engine::interpretSelection(int seat, const std::vector<int>& cardIds, int r
     }
     if (cardIds.size() == 1) {
         const int cid = cardIds[0];
-        if (!isInHand(seat, cid)) return false;
+        const bool inHand = isInHand(seat, cid);
+        const bool inEquip = isInEquip(seat, cid);
+        if (!inHand && !inEquip) return false;
         const Card c = card(cid);
-        if (static_cast<int>(c.type) == requiredType) return true;
+        // Equipment cards never share a basic card's type; only view-as skills
+        // that officially accept equipment-zone cards may convert them.
+        if (inHand && static_cast<int>(c.type) == requiredType) return true;
         for (const std::string& sid : player(seat).skills) {
             auto it = skillIndex_.find(sid);
             if (it == skillIndex_.end()) continue;
+            if (inEquip && !viewAsAllowsEquipZone(sid)) continue;
             ISkill& sk = *skills_[static_cast<std::size_t>(it->second)];
             if (sk.viewAs(*this, seat, c, use, requiredType) == requiredType) {
                 skillId = sid;
@@ -373,11 +403,30 @@ std::vector<int> Engine::responseCandidates(int seat, int requiredType, bool& al
             }
         }
     }
+    // Response view-as skills that accept equipment-zone cards: 武圣 (red
+    // card as 杀) and 急救 (red card as 桃 outside the owner's turn).
+    for (int id : p.equips) {
+        const Card c = card(id);
+        for (const std::string& sid : p.skills) {
+            if (!viewAsAllowsEquipZone(sid)) continue;
+            auto it = skillIndex_.find(sid);
+            if (it == skillIndex_.end()) continue;
+            ISkill& sk = *skills_[static_cast<std::size_t>(it->second)];
+            if (sk.viewAs(*this, seat, c, ViewAsUse::Response, requiredType) == requiredType) {
+                out.push_back(id);
+                break;
+            }
+        }
+    }
     if (requiredType == static_cast<int>(CardType::Sha) && p.hand.size() >= 2) {
         const int wid = weaponCardId(seat);
         if (wid >= 0 && card(wid).type == CardType::ZhangBaSheMao) {
             allowZhangba = true;
-            out = p.hand;
+            // 丈八蛇矛 consumes two hand cards, but single red equipment cards
+            // must stay listed so 武圣 can still turn them into 【杀】.
+            for (int id : p.hand) {
+                if (!hasId(out, id)) out.push_back(id);
+            }
         }
     }
     return out;
@@ -429,12 +478,16 @@ Task<bool> Engine::askYesNo(int seat, const std::string& title, const std::strin
 
 Task<std::vector<int>> Engine::askDiscard(int seat, int count, const std::string& title, const std::string& prompt,
                                           const std::string& skillId, const std::string& purpose, bool allowEquip,
-                                          bool canCancel) {
+                                          bool canCancel, int excludedEquipCard) {
     std::vector<int> result;
     if (finished_ || !alive(seat) || count <= 0) co_return result;
     std::vector<int> candidates = player(seat).hand;
     if (allowEquip) {
-        for (int id : player(seat).equips) candidates.push_back(id);
+        for (int id : player(seat).equips) {
+            // 贯石斧 itself may never be discarded to pay its own cost.
+            if (id == excludedEquipCard) continue;
+            candidates.push_back(id);
+        }
     }
     if (static_cast<int>(candidates.size()) < count) co_return result;
 
@@ -529,7 +582,9 @@ Task<void> Engine::executePlayAction(int seat, const ActionOption& option) {
     }
 
     std::vector<int> cards = option.cardIds;
-    moveHandCardsOut(seat, cards, Zone::Table, -1);
+    // The physical cards may mix hand cards and equipment cards (武圣 / 奇袭 /
+    // 国色); moveOwnCardsOut handles both zones and their leave-zone effects.
+    moveOwnCardsOut(seat, cards, Zone::Table);
 
     CardUse use;
     use.user = seat;
@@ -841,7 +896,7 @@ Task<bool> Engine::requestShan(int seat, const CardUse& contra, const std::strin
             interpretSelection(seat, resp.cardIds, static_cast<int>(CardType::Shan), ViewAsUse::Response, false, usedSkill)) {
             const int cid = resp.cardIds[0];
             const std::string label = cardLabel(cid);
-            moveHandCardsOut(seat, {cid}, Zone::Table, -1);
+            moveOwnCardsOut(seat, {cid}, Zone::Table);
             std::string text = player(seat).general.name;
             if (usedSkill.empty()) text += " 打出了 " + label;
             else text += " 发动【" + skillName(usedSkill) + "】，将 " + label + " 当【闪】打出";
@@ -953,7 +1008,7 @@ Task<bool> Engine::askPlaySha(int seat, int shaTarget, const CardUse* contra, co
 
     if (shaTarget >= 0) {
         if (!alive(seat) || !alive(shaTarget)) co_return false;
-        moveHandCardsOut(provider, cards, Zone::Table, -1);
+        moveOwnCardsOut(provider, cards, Zone::Table);
         Suit suit = Suit::None;
         int rank = 0;
         if (cards.size() == 1 && prov.skillId != "zhangba") {
@@ -988,7 +1043,7 @@ Task<bool> Engine::askPlaySha(int seat, int shaTarget, const CardUse* contra, co
     }
 
     // Pure response ("打出" a Sha): Duel / Nanman.
-    moveHandCardsOut(provider, cards, Zone::Table, -1);
+    moveOwnCardsOut(provider, cards, Zone::Table);
     std::string text = player(seat).general.name;
     if (prov.skillId == "jijiang" && provider != seat) {
         text += " 发动【激将】，" + player(provider).general.name + " 打出 " + cardLabel(cards[0]) + " 视为 ";
@@ -1023,7 +1078,7 @@ Task<bool> Engine::performJijiangUse(int liuBei, int target) {
         if (!prov.ok) continue;
         if (prov.cardIds.empty() || !alive(ally) || !alive(target)) co_return false;
         const std::vector<int> cards = prov.cardIds;
-        moveHandCardsOut(ally, cards, Zone::Table, -1);
+        moveOwnCardsOut(ally, cards, Zone::Table);
         Suit suit = Suit::None;
         int rank = 0;
         if (cards.size() == 1 && prov.skillId != "zhangba") {
@@ -1061,6 +1116,8 @@ Task<int> Engine::performLiuli(int daqiao, const CardUse& use, int originalTarge
     std::vector<int> candidates;
     for (int t = 0; t < playerCount(); ++t) {
         if (t == daqiao || t == use.user || !alive(t)) continue;
+        // 流离的目标须是此【杀】的使用者使用【杀】的合法目标：不能流离给空城角色。
+        if (hasSkill(t, "kongcheng") && player(t).hand.empty()) continue;
         if (!inAttackRange(daqiao, t)) continue;
         candidates.push_back(t);
     }
@@ -1184,7 +1241,9 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
         const int wid = weaponCardId(use.user);
         const CardType wtype = wid >= 0 ? card(wid).type : CardType::Count;
         if (wtype == CardType::GuanShiFu) {
-            const int available = static_cast<int>(player(use.user).hand.size() + player(use.user).equips.size());
+            // 贯石斧本身是发动此效果的武器，不能作为“弃置两张牌”的代价之一。
+            const int available = static_cast<int>(player(use.user).hand.size() + player(use.user).equips.size()) -
+                                  (isInEquip(use.user, wid) ? 1 : 0);
             if (available >= 2) {
                 const bool yes = co_await askYesNo(use.user, "贯石斧",
                                                    "是否弃置两张牌，令此【杀】依然造成伤害？", "guanshi", "guanshi",
@@ -1193,7 +1252,7 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
                 if (yes && alive(use.user) && alive(target)) {
                     const std::vector<int> cost = co_await askDiscard(use.user, 2, "贯石斧",
                                                                       "弃置两张牌（手牌或装备）", "guanshi",
-                                                                      "guanshi_cost", true, true);
+                                                                      "guanshi_cost", true, true, wid);
                     if (finished_) co_return;
                     if (cost.size() == 2 && alive(target)) {
                         emitSkill(use.user, "贯石斧", player(use.user).general.name + " 弃置两张牌，令【杀】依然造成伤害");
@@ -1261,19 +1320,12 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
 
     if (finished_ || !alive(target) || !alive(use.user)) co_return;
 
-    DamageInfo info;
-    info.source = use.user;
-    info.cardType = static_cast<int>(CardType::Sha);
-    info.suit = use.suit;
-    info.rank = use.rank;
-    info.physical = use.physical;
-    co_await dealDamage(target, 1, info);
-    if (finished_) co_return;
-
-    // Qilin Gong: on damage, discard a horse of the target.
-    if (alive(use.user) && alive(target)) {
+    // 造成伤害时（伤害结算中，扣减体力之前）：【麒麟弓】可弃置目标装备区里的一张坐骑牌。
+    // 此时机早于扣减体力、濒死结算与受到伤害后技能（奸雄/反馈/刚烈/遗计），
+    // 因此即使此【杀】结算的伤害令目标死亡，只要造成伤害时其装备区仍有坐骑，仍可发动。
+    {
         const int wid = weaponCardId(use.user);
-        if (wid >= 0 && card(wid).type == CardType::QiLinGong) {
+        if (wid >= 0 && card(wid).type == CardType::QiLinGong && alive(target)) {
             std::vector<int> horses;
             for (int id : player(target).equips) {
                 if (isOffensiveHorse(card(id).type) || isDefensiveHorse(card(id).type)) horses.push_back(id);
@@ -1307,6 +1359,15 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
             }
         }
     }
+    if (finished_ || !alive(target) || !alive(use.user)) co_return;
+
+    DamageInfo info;
+    info.source = use.user;
+    info.cardType = static_cast<int>(CardType::Sha);
+    info.suit = use.suit;
+    info.rank = use.rank;
+    info.physical = use.physical;
+    co_await dealDamage(target, 1, info);
 }
 
 // ===========================================================================
@@ -1621,9 +1682,11 @@ Task<void> Engine::settleDying(int dying, int killer) {
         emit(ev);
     }
     const int n = playerCount();
+    // 处于濒死状态时：从当前回合角色开始，按逆时针（座次递增）依次询问【桃】。
+    const int rescueStart = (currentPlayer_ >= 0 && currentPlayer_ < n) ? currentPlayer_ : dying;
     for (int step = 0; step < n && !finished_; ++step) {
         if (!alive(dying) || player(dying).hp > 0) break;
-        const int p = (dying + step) % n;
+        const int p = (rescueStart + step) % n;
         if (!alive(p)) continue;
         while (!finished_ && alive(dying) && player(dying).hp <= 0) {
             bool dummyZhangba = false;
@@ -1657,7 +1720,7 @@ Task<void> Engine::settleDying(int dying, int killer) {
             }
             const int cid = resp.cardIds[0];
             const std::string label = cardLabel(cid);
-            moveHandCardsOut(p, {cid}, Zone::Table, -1);
+            moveOwnCardsOut(p, {cid}, Zone::Table);
             std::string text = player(p).general.name;
             if (usedSkill.empty()) text += " 使用了 " + label;
             else text += " 发动【" + skillName(usedSkill) + "】，将 " + label + " 当【桃】使用";
@@ -1728,12 +1791,17 @@ Task<void> Engine::killPlayer(int victim, int killer) {
         emitInfo(player(killer).general.name + " 击杀反贼，摸三张牌");
         drawCards(killer, 3);
     } else if (v.role == Role::Loyalist && player(killer).role == Role::Lord) {
-        emitInfo(player(killer).general.name + " 误杀忠臣，弃置所有手牌和装备牌");
+        emitInfo(player(killer).general.name + " 误杀忠臣，弃置所有牌");
+        // 主公杀死忠臣的惩罚为弃置其区域里的所有牌：手牌、装备区牌与判定区牌。
         const std::vector<int> handCards = player(killer).hand;
         if (!handCards.empty()) discardHandCards(killer, handCards, "误杀忠臣");
         const std::vector<int> equipCards = player(killer).equips;
         for (int id : equipCards) {
             if (isInEquip(killer, id)) discardEquipCard(killer, id, "误杀忠臣");
+        }
+        const std::vector<int> judgeCards = player(killer).judge;
+        for (int id : judgeCards) {
+            if (hasId(player(killer).judge, id)) attachToZone(id, Zone::Discard, -1);
         }
     }
 }

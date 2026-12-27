@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=20261227-equip">
 </head>
 <body>
   <div id="app" class="app">
@@ -36,16 +36,19 @@
           <section class="table" id="table" aria-label="牌桌">
             <div class="table-halo"></div>
 
-            <!-- 牌桌右上角精简状态胶囊：牌堆剩余 / 回合数 / 当前行动武将与阶段 -->
+            <!-- 牌桌右上角紧凑双行状态小胶囊（max-width: 148px，贴右上角，不挤占顶部角色行）
+                 第 1 行：迷你牌背 + 牌堆剩余 | 第 X 回合
+                 第 2 行：当前行动武将 + 阶段（武将名超宽时轻量水平跑马灯滚动） -->
             <div class="table-hud" id="tableHud" role="status" aria-live="off">
-              <div class="hud-deck" id="hudDeckWrap" title="牌堆剩余">
-                <span class="hud-deck-icon" aria-hidden="true"></span>
-                <span class="hud-deck-label">牌堆</span>
-                <strong class="hud-deck-num" id="hudDeck">0</strong>
-              </div>
-              <span class="hud-divider" aria-hidden="true"></span>
-              <div class="hud-info">
+              <div class="hud-row hud-row-1">
+                <div class="hud-deck" id="hudDeckWrap" title="牌堆剩余">
+                  <span class="hud-deck-icon" aria-hidden="true"></span>
+                  <strong class="hud-deck-num" id="hudDeck">0</strong>
+                </div>
+                <span class="hud-divider" aria-hidden="true"></span>
                 <span class="hud-round" id="hudRound">等待开局</span>
+              </div>
+              <div class="hud-row hud-row-2">
                 <span class="hud-actor" id="hudActor"></span>
                 <span class="hud-phase" id="hudPhase"></span>
               </div>
@@ -54,16 +57,18 @@
             <!-- 三边自适应流式座位：左列 + 顶行 + 右列，2~8 人零重叠（避开右上角 HUD） -->
             <div class="seats" id="seats">
               <div class="seat-zone seat-left" id="seatLeft"></div>
-              <div class="seat-zone seat-top" id="seatTop"></div>
+              <div class="seat-zone seat-top seat-row-top" id="seatTop"></div>
               <div class="seat-zone seat-right" id="seatRight"></div>
             </div>
             <div class="float-layer" id="floatLayer"></div>
 
-            <!-- 牌桌中央：纯动画展示区（事件横幅 + 唯一单行横向出牌轨道：使用/打出/判定/弃牌/亮出展示全部共用） -->
+            <!-- 牌桌中央：事件横幅舞台（与出牌轨道共用固定几何，横幅悬浮于轨道上方） -->
             <div class="center-stage" id="centerStage">
               <div class="center-banner hidden" id="centerBanner"></div>
-              <div class="card-lane" id="tableCardLane" aria-hidden="true"></div>
             </div>
+
+            <!-- 唯一中央单行出牌轨道：绝对定位于牌桌 53% 高度、锁死几何尺寸，卡牌纯 transform 水平平移 -->
+            <div id="table-card-lane" aria-hidden="true"></div>
 
             <!-- 牌桌中央实体卡牌选择浮层：五谷丰登选牌 / 区域选牌（顺手牵羊、过河拆桥、反馈）/ 观星排序 -->
             <div class="card-picker hidden" id="cardPicker" role="dialog" aria-modal="false" aria-labelledby="pickerTitle">
@@ -165,6 +170,21 @@
             </section>
           </div>
         </footer>
+
+        <!-- 牌桌顶层 SVG 特效层：金色直线目标指示线（覆盖牌桌 + 本人角色框，pointer-events: none，不参与布局） -->
+        <svg id="target-line-layer" aria-hidden="true" focusable="false">
+          <defs>
+            <filter id="target-line-glow" x="-80%" y="-80%" width="260%" height="260%">
+              <feDropShadow dx="0" dy="0" stdDeviation="3" flood-color="#ffd54f" flood-opacity="0.95"/>
+              <feDropShadow dx="0" dy="0" stdDeviation="7" flood-color="#ffb300" flood-opacity="0.55"/>
+            </filter>
+            <radialGradient id="target-ring-glow" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#ffe082" stop-opacity="0.75"/>
+              <stop offset="55%" stop-color="#ffd54f" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#ffd54f" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+        </svg>
       </div>
 
       <aside class="feed-panel" id="feedPanel" aria-label="战报">
@@ -279,6 +299,6 @@
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=20261227-equip"></script>
 </body>
 </html>

@@ -1,5 +1,7 @@
 build/
 build-wasm/
+__pycache__/
+*.pyc
 *.obj
 *.o
 *.exe
@@ -12,3 +14,6 @@ node_modules/
 
 # 无名杀第三方美术资源（由 scripts/sync_noname_assets.py 一键同步，不入库）
 web/assets/
+
+# 凌天翼三国杀规则集离线镜像（scripts/fetch_rules.py 抓取，仅本地参考，不入库）
+docs/lingtianyi_rules/

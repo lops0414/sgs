@@ -428,7 +428,9 @@ SkillChoice bestActiveSkill(const Ctx& c) {
             if (hasZhuge) shaKeep = 100;
             int shanKeep = me->hp <= 2 ? 2 : 1;
             std::vector<int> discard;
-            for (int id : skill.cardIds) {
+            // AI 制衡只循环手牌（装备区的牌现在也合法，但不主动拆自己的装备）。
+            for (int id : handIds(*me)) {
+                if (std::find(skill.cardIds.begin(), skill.cardIds.end(), id) == skill.cardIds.end()) continue;
                 const Card* card = c.card(id);
                 if (!card) continue;
                 const int kv = keepValue(c, *card);
@@ -622,7 +624,17 @@ std::vector<int> chooseShaCards(const Ctx& c, const ActionRequest& req) {
     }
     if (bestSingle >= 0) return {bestSingle};
     if (req.maxCards >= 2 && req.cards.size() >= 2) {
-        return pickLowestCards(c, req.cards, 2);
+        // 丈八蛇矛的两张牌当杀只接受两张手牌：不能把装备区的红色牌混进去。
+        std::vector<int> handCandidates;
+        for (int id : req.cards) {
+            for (const Card& hc : c.me->hand) {
+                if (hc.id == id) {
+                    handCandidates.push_back(id);
+                    break;
+                }
+            }
+        }
+        if (handCandidates.size() >= 2) return pickLowestCards(c, handCandidates, 2);
     }
     return {};
 }

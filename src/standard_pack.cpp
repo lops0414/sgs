@@ -164,6 +164,18 @@ bool uniqueValidHandCards(const Engine& e, int owner, const std::vector<int>& ca
     return true;
 }
 
+// 制衡等“弃置任意张牌”的技能：每张牌必须属于发动者本人的手牌或装备区，且不得重复。
+bool uniqueValidOwnedCards(const Engine& e, int owner, const std::vector<int>& cardIds) {
+    if (cardIds.empty()) return false;
+    for (std::size_t i = 0; i < cardIds.size(); ++i) {
+        if (!e.isInHand(owner, cardIds[i]) && !e.isInEquip(owner, cardIds[i])) return false;
+        for (std::size_t j = i + 1; j < cardIds.size(); ++j) {
+            if (cardIds[i] == cardIds[j]) return false;
+        }
+    }
+    return true;
+}
+
 bool validTargetList(const Engine& e, const std::vector<int>& targets, std::size_t count) {
     if (targets.size() != count) return false;
     for (std::size_t i = 0; i < targets.size(); ++i) {
@@ -410,19 +422,28 @@ void StandardPack::install(Engine& engine) const {
     // Wu
     // =====================================================================
     addActive(
-        "zhiheng", "制衡", "出牌阶段限一次，你可以弃置任意张手牌，然后摸等量的牌。",
+        "zhiheng", "制衡", "出牌阶段限一次，你可以弃置任意张牌，然后摸等量的牌。",
         [](const Engine& e, int owner) {
-            return e.phase() == Phase::Play && e.player(owner).alive && !e.player(owner).hand.empty() &&
+            const PlayerState& p = e.player(owner);
+            return e.phase() == Phase::Play && p.alive && (!p.hand.empty() || !p.equips.empty()) &&
                    e.skillUseCount(owner, "zhiheng") == 0;
         },
         [](Engine& e, int owner, const ActionResponse& resp) -> Task<bool> {
             if (e.skillUseCount(owner, "zhiheng") > 0) co_return false;
-            if (!uniqueValidHandCards(e, owner, resp.cardIds) || !resp.targetIds.empty()) co_return false;
+            if (!uniqueValidOwnedCards(e, owner, resp.cardIds) || !resp.targetIds.empty()) co_return false;
             e.markSkillUse(owner, "zhiheng");
             const int n = static_cast<int>(resp.cardIds.size());
             e.emitSkill(owner, "制衡", e.player(owner).general.name + " 弃置 " + std::to_string(n) + " 张牌并摸 " +
                                          std::to_string(n) + " 张牌");
-            e.discardHandCards(owner, resp.cardIds, "制衡");
+            // 官方规则：可弃置任意张牌（手牌与装备区可混选），全部弃置后摸等量的牌。
+            std::vector<int> handChosen;
+            std::vector<int> equipChosen;
+            for (int id : resp.cardIds) {
+                if (e.isInHand(owner, id)) handChosen.push_back(id);
+                else if (e.isInEquip(owner, id)) equipChosen.push_back(id);
+            }
+            if (!handChosen.empty()) e.discardHandCards(owner, handChosen, "制衡");
+            for (int id : equipChosen) e.discardEquipCard(owner, id, "制衡");
             e.drawCards(owner, n);
             co_return true;
         });
