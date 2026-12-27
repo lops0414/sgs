@@ -719,6 +719,8 @@ void StandardPack::install(Engine& engine) const {
     engine.registerGeneral({"huatuo", "华佗", "神医", Kingdom::Qun, Gender::Male, 3, {"jijiu", "qingnang"}});
     engine.registerGeneral({"lvbu", "吕布", "武的化身", Kingdom::Qun, Gender::Male, 4, {"wushuang"}});
     engine.registerGeneral({"diaochan", "貂蝉", "绝世的舞姬", Kingdom::Qun, Gender::Female, 3, {"lijian", "biyue"}});
+
+    installExpansionContent(engine);
 }
 
 }  // namespace sgs

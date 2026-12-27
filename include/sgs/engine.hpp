@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace sgs {
@@ -25,6 +26,7 @@ struct DamageInfo {
     DamageNature nature = DamageNature::Normal;
     bool isChainDamage = false;  // 连环传导伤害：视为连环伤害，不再继续触发连环
     bool ignoreArmor = false;    // 【青釭剑】/【陷阵】等：本次伤害无视目标防具
+    bool noTianxiang = false;    // 已被【天香】转移过的伤害不再重复转移
 };
 
 struct CardUse {
@@ -42,6 +44,17 @@ struct JudgeResult {
     int cardId = -1;
     Card card;
     bool red = false;
+};
+struct PindianResult {
+    bool ok = false;
+    int initiator = -1;
+    int target = -1;
+    int initiatorCard = -1;
+    int targetCard = -1;
+    int initiatorRank = 0;
+    int targetRank = 0;
+    bool initiatorWon = false;
+    bool tie = false;
 };
 
 struct ShaProvision {
@@ -63,6 +76,7 @@ struct ScenarioSeat {
     std::vector<int> equips;
     std::vector<int> judge;
     bool chained = false;  // optional: start in chained (横置) state for puzzle/selftest scenarios
+    bool turnedOver = false;  // optional: start face-down
 };
 
 struct ScenarioSetup {
@@ -82,6 +96,13 @@ struct PlayerState {
     bool chained = false;  // 横置 / 连环状态
     bool luoyi = false;    // Xu Chu's Luoyi damage bonus until next turn
     bool drunk = false;    // 本回合内下一张【杀】伤害基数+1（酒）
+    bool turnedOver = false;  // 武将牌背面朝上
+    bool fangquanSkipped = false;  // 刘禅本回合发动过放权（跳过出牌阶段）
+    int shuangxiongColor = -1;     // 颜良文丑本回合双雄判定牌颜色：0 黑 / 1 红 / -1 未发动
+    std::vector<CardPile> piles;   // 武将牌上的牌堆（田 / 不屈 / 创 / 化身）
+    std::unordered_set<std::string> usedLimited;  // 已发动的限定技 / 觉醒技
+    std::string activeHuashenGeneral;             // 左慈当前化身武将 id
+    std::string activeHuashenSkill;               // 当前声明获得的化身技能 id
     std::vector<int> hand;
     std::vector<int> equips;
     std::vector<int> judge;
@@ -155,12 +176,41 @@ public:
     const std::vector<GeneralDef>& generalDefs() const { return generals_; }
     int findGeneral(std::string_view id) const;
     int findSeatByGeneral(std::string_view id) const;
+    bool expansionEnabled(unsigned bit) const { return (config_.expansionMask & bit) != 0; }
+    bool isTurnedOver(int seat) const;
+    void setTurnedOver(int seat, bool value);
+    void flipPlayer(int seat);
+    Suit effectiveSuit(int owner, const Card& c) const;
+    void addPlayerSkill(int seat, const std::string& skillId);
+    void removePlayerSkill(int seat, const std::string& skillId);
+    void loseAllSkills(int seat);
+    bool isLimitedUsed(int seat, const std::string& id) const;
+    void markLimitedUsed(int seat, const std::string& id);
+    int pileCount(int seat, const std::string& name) const;
+    std::vector<int> pileCards(int seat, const std::string& name) const;
+    std::vector<std::string> pileLabels(int seat, const std::string& name) const;
+    bool addCardToPile(int seat, const std::string& name, int cardId, bool faceUp = true);
+    int addTopDeckToPile(int seat, const std::string& name, bool faceUp = true);
+    void addPileLabel(int seat, const std::string& name, const std::string& label, bool faceUp = false);
+    bool removePileCardToHand(int seat, const std::string& name, int cardId);
+    bool removePileCardToDiscard(int seat, const std::string& name, int cardId);
+    bool discardAllPiles(int seat, const std::string& name);
+    int handLimitOf(int seat) const;
+    bool gainDiscardCard(int taker, int cardId);
+    bool discardZoneCard(int seat, int cardId, const std::string& reason);
+    bool moveFieldCardTo(int cardId, int destSeat);
+    bool placeEquipFromHand(int from, int cardId, int target);
+    bool takeAllCards(int taker, int fromSeat);
+    bool swapPlayersHands(int a, int b);
+    void changeMaxHp(int seat, int delta);
 
     // ---- skill-use bookkeeping --------------------------------------------
     int skillUseCount(int seat, std::string_view key) const;
     void markSkillUse(int seat, std::string_view key, int delta = 1);
     void setLuoyi(int seat, bool value);
     bool shaUnlimited(int seat) const;
+    void markPhaseSkipped(int seat, Phase phase);
+    void skipPlayByFangquan(int seat);
     void emitSkill(int seat, const std::string& name, const std::string& text = "");
 
     // ---- atomic game operations (safe for skills to call) ------------------
@@ -192,6 +242,31 @@ public:
                                       const std::string& purpose, bool allowEquip, bool canCancel,
                                       int excludedEquipCard = -1);
     Task<void> loseHp(int seat, int amount);
+    Task<PindianResult> performPindian(int initiator, int target, bool autoDiscard = true);
+    Task<void> useVirtualCard(int user, std::vector<int> physical, CardType virtualType,
+                              std::vector<int> targets, const std::string& skillId, const std::string& displayName = "");
+    Task<void> performTuntian(int owner);
+    Task<bool> performHuashen(int owner, bool isStart);
+    Task<void> performYinghun(int owner);
+    Task<bool> performZaiqi(int owner);
+    Task<bool> performZhijian(int owner);
+    Task<bool> performDimeng(int owner);
+    Task<bool> performQiangxi(int owner);
+    Task<bool> performQuhu(int owner);
+    Task<bool> performTianyi(int owner);
+    Task<bool> performLuanji(int owner);
+    Task<bool> performTiaoxin(int owner);
+    Task<bool> performLuanwu(int owner);
+    Task<bool> performGuhuo(int owner);
+    Task<bool> performQiaobianDraw(int owner);
+    Task<bool> performQiaobianPlay(int owner);
+    Task<void> performGuidao(int owner, int& judgeCardId, int judgedOwner, const std::string& reason);
+    Task<void> performShensu(int owner, bool first);
+    Task<bool> performHuangtian(int owner);
+    Task<bool> performZhiba(int owner);
+    Task<void> performJixi(int owner);
+    Task<int> chooseCardFromPlayer(int chooser, int victim, const std::string& title, const std::string& purpose,
+                                   const std::string& skillId);
     // 返回本次伤害实际扣减的体力值（最终伤害值）；被防止/中止时返回 0。
     Task<int> dealDamage(int target, int amount, const DamageInfo& info);
     Task<JudgeResult> judge(int owner, const std::string& reason);
@@ -212,7 +287,7 @@ public:
     Task<int> performLiuli(int daqiao, const CardUse& use, int originalTarget);
 
 private:
-    enum class Zone : std::uint8_t { Deck, Hand, Equip, Judge, Discard, Table, Revealed, Removed };
+    enum class Zone : std::uint8_t { Deck, Hand, Equip, Judge, Discard, Table, Revealed, Pile, Removed };
 
     // setup / bookkeeping
     void setupGame();
@@ -237,6 +312,11 @@ private:
     void loseEquip(int seat, int cardId);
     void afterHandLoss(int seat);
     void afterEquipLoss(int seat, int lostCardId = -1);
+    void queueCardLossForTuntian(int seat, int cardId);
+    Task<void> flushDeferredCardLosses();
+    Task<bool> checkBuquAfterHpLoss(int seat);
+    void initHuashen(int seat);
+    void initExpansionState();
     void moveHandCardsOut(int seat, const std::vector<int>& cardIds, Zone destZone, int destOwner);
     // Moves a mix of hand and equipment cards owned by `seat` into destZone
     // (Table / Discard), running the leave-hand / leave-equip bookkeeping.
@@ -287,8 +367,6 @@ private:
                                            const std::string& purpose, bool allowCancel, bool allowJijiang,
                                            bool allowOwnCards);
     Task<bool> performJijiangUse(int liuBei, int target);
-    Task<int> chooseCardFromPlayer(int chooser, int victim, const std::string& title,
-                                   const std::string& purpose, const std::string& skillId);
     void buildWuguCardOptions(const std::vector<int>& cards, std::vector<std::string>& options) const;
 
     // state
@@ -328,6 +406,10 @@ private:
     std::vector<int> shaUsed_;
     std::vector<std::unordered_map<std::string, int>> skillUses_;
     std::vector<int> extraTurns_;  // reserved for expansion extra-turn skills
+    int extraTurnResume_ = -1;
+    std::vector<std::pair<int, int>> deferredCardLoss_;
+    bool flushingDeferred_ = false;
+    std::vector<int> lastDiscardPhaseCards_;
 
     std::vector<std::string> log_;
     std::vector<RenderEvent> events_;

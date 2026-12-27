@@ -32,13 +32,23 @@ std::string joinPlayerNames(const Engine& e, const std::vector<int>& seats) {
 void Engine::appendPlayActions(std::vector<ActionOption>& out, int seat, const std::vector<int>& physical,
                                CardType type, Suit suit, int rank, const std::string& skillId,
                                std::size_t handAfter, int removedEquipCard) const {
-    (void)suit;
     (void)rank;
     const PlayerState& p = player(seat);
     const std::string prefix = skillId.empty() ? std::string() : ("【" + skillName(skillId) + "】");
     const std::string vname = cardTypeName(type);
 
     auto makeOption = [&](std::vector<int> targets) {
+        const bool blackTrick = (isTrick(type) || isDelayedTrick(type)) && isBlack(suit);
+        if (blackTrick) {
+            std::vector<int> filtered;
+            for (int t : targets) {
+                if (!hasSkill(t, "weimu")) filtered.push_back(t);
+            }
+            if (filtered.size() != targets.size() && targets.size() == 1) return;
+            // 多目标牌若包含帷幕角色，按剩余合法目标重新生成（单目标牌直接剔除）。
+            targets = std::move(filtered);
+            if (type == CardType::ShanDian && hasSkill(seat, "weimu")) return;
+        }
         ActionOption opt;
         opt.type = ResponseType::PlayCard;
         opt.skillId = skillId;
@@ -54,11 +64,15 @@ void Engine::appendPlayActions(std::vector<ActionOption>& out, int seat, const s
         case CardType::Sha:
         case CardType::HuoSha:
         case CardType::LeiSha: {
-            if (!shaUnlimited(seat) && shaUsed_[static_cast<std::size_t>(seat)] >= 1) break;
+            const bool tianyiWin = skillUseCount(seat, "tianyi.win") > 0;
+            const bool tianyiLose = skillUseCount(seat, "tianyi.lose") > 0;
+            const int shaPerTurn = 1 + (tianyiWin ? 1 : 0);
+            if (tianyiLose) break;
+            if (!shaUnlimited(seat) && shaUsed_[static_cast<std::size_t>(seat)] >= shaPerTurn) break;
             std::vector<int> targets;
             for (int t = 0; t < playerCount(); ++t) {
                 if (t == seat || !alive(t)) continue;
-                if (!inAttackRange(seat, t, removedEquipCard)) continue;
+                if (!tianyiWin && !inAttackRange(seat, t, removedEquipCard)) continue;
                 if (hasSkill(t, "kongcheng") && player(t).hand.empty()) continue;
                 targets.push_back(t);
             }
@@ -68,21 +82,18 @@ void Engine::appendPlayActions(std::vector<ActionOption>& out, int seat, const s
             const int weaponId = weaponCardId(seat);
             const bool fangtian = removedEquipCard < 0 && handAfter == 0 && weaponId >= 0 &&
                                   weaponId != removedEquipCard && card(weaponId).type == CardType::FangTianHuaJi;
-            if (!fangtian) {
-                for (int t : targets) makeOption({t});
-            } else {
-                for (int t : targets) makeOption({t});
-                for (std::size_t i = 0; i < targets.size(); ++i) {
-                    for (std::size_t j = i + 1; j < targets.size(); ++j) makeOption({targets[i], targets[j]});
+            const int maxTargets = std::min<int>(static_cast<int>(targets.size()), 1 + (tianyiWin ? 1 : 0) + (fangtian ? 2 : 0));
+            std::vector<int> cur;
+            auto gen = [&](auto&& self, std::size_t start) -> void {
+                if (!cur.empty()) makeOption(cur);
+                if (static_cast<int>(cur.size()) >= maxTargets) return;
+                for (std::size_t i = start; i < targets.size(); ++i) {
+                    cur.push_back(targets[i]);
+                    self(self, i + 1);
+                    cur.pop_back();
                 }
-                for (std::size_t i = 0; i < targets.size(); ++i) {
-                    for (std::size_t j = i + 1; j < targets.size(); ++j) {
-                        for (std::size_t k = j + 1; k < targets.size(); ++k) {
-                            makeOption({targets[i], targets[j], targets[k]});
-                        }
-                    }
-                }
-            }
+            };
+            gen(gen, 0);
             break;
         }
         case CardType::Tao:
@@ -113,7 +124,8 @@ void Engine::appendPlayActions(std::vector<ActionOption>& out, int seat, const s
         case CardType::BingLiang: {
             for (int t = 0; t < playerCount(); ++t) {
                 if (t == seat || !alive(t)) continue;
-                if (distance(seat, t) > 1) continue;
+                const int maxDist = hasSkill(seat, "duanliang") ? 2 : 1;
+                if (distance(seat, t) > maxDist) continue;
                 bool already = false;
                 for (int jid : player(t).judge) {
                     const CardType jt =
@@ -211,8 +223,9 @@ std::vector<ActionOption> Engine::collectPlayActions(int seat) const {
     for (int id : p.hand) {
         const Card c = card(id);
         const std::size_t handAfter = handSize > 0 ? handSize - 1 : 0;
+        const Suit esuit = effectiveSuit(seat, c);
         if (c.type != CardType::Shan && c.type != CardType::WuXieKeJi) {
-            appendPlayActions(out, seat, {id}, c.type, c.suit, c.rank, "", handAfter);
+            appendPlayActions(out, seat, {id}, c.type, esuit, c.rank, "", handAfter);
         }
         for (const std::string& sid : p.skills) {
             auto it = skillIndex_.find(sid);
@@ -222,7 +235,7 @@ std::vector<ActionOption> Engine::collectPlayActions(int seat) const {
             if (viewed < 0) continue;
             const CardType vt = static_cast<CardType>(viewed);
             if (vt == c.type) continue;
-            appendPlayActions(out, seat, {id}, vt, c.suit, c.rank, sid, handAfter);
+            appendPlayActions(out, seat, {id}, vt, esuit, c.rank, sid, handAfter);
         }
     }
     // View-as skills may also convert cards sitting in the equipment zone
@@ -242,7 +255,7 @@ std::vector<ActionOption> Engine::collectPlayActions(int seat) const {
             if (viewed < 0) continue;
             const CardType vt = static_cast<CardType>(viewed);
             if (vt == c.type) continue;
-            appendPlayActions(out, seat, {id}, vt, c.suit, c.rank, sid, handSize, id);
+            appendPlayActions(out, seat, {id}, vt, effectiveSuit(seat, c), c.rank, sid, handSize, id);
         }
     }
     return out;
@@ -368,6 +381,18 @@ std::vector<ActionOption> Engine::collectActiveSkills(int seat) const {
             opt.minTargets = 1;
             opt.maxTargets = 1;
         }
+        out.push_back(std::move(opt));
+    }
+    // 主公技：其他势力的角色在自己出牌阶段获得的跨角色主动技能（黄天 / 制霸）。
+    for (const char* crossId : {"huangtian", "zhiba"}) {
+        auto it = skillIndex_.find(crossId);
+        if (it == skillIndex_.end()) continue;
+        ISkill& sk = *skills_[static_cast<std::size_t>(it->second)];
+        if (!sk.activeAvailable(*this, seat)) continue;
+        ActionOption opt;
+        opt.type = ResponseType::UseSkill;
+        opt.skillId = crossId;
+        opt.label = "【" + sk.def().name + "】" + sk.def().description;
         out.push_back(std::move(opt));
     }
     return out;
@@ -610,7 +635,7 @@ Task<void> Engine::executePlayAction(int seat, const ActionOption& option) {
     const int cardId = option.cardIds[0];
     const Card c = card(cardId);
     CardType virtualType = c.type;
-    Suit virtualSuit = c.suit;
+    Suit virtualSuit = effectiveSuit(seat, c);
     int virtualRank = c.rank;
     std::string effectiveSkill = option.skillId;
 
@@ -675,6 +700,7 @@ Task<void> Engine::executePlayAction(int seat, const ActionOption& option) {
         for (int step = 0; step < playerCount(); ++step) {
             cur = nextAlive(cur);
             if (cur < 0 || cur == seat) break;
+            if ((isTrick(virtualType) || isDelayedTrick(virtualType)) && isBlack(virtualSuit) && hasSkill(cur, "weimu")) continue;
             use.targets.push_back(cur);
         }
     } else if (virtualType == CardType::TaoYuanJieYi || virtualType == CardType::WuGuFengDeng) {
@@ -684,6 +710,7 @@ Task<void> Engine::executePlayAction(int seat, const ActionOption& option) {
         for (int step = 0; step < playerCount(); ++step) {
             cur = nextAlive(cur);
             if (cur < 0 || cur == seat) break;
+            if ((isTrick(virtualType) || isDelayedTrick(virtualType)) && isBlack(virtualSuit) && hasSkill(cur, "weimu")) continue;
             use.targets.push_back(cur);
         }
     } else if (virtualType == CardType::WuZhongShengYou || virtualType == CardType::Tao) {
@@ -772,6 +799,18 @@ Task<void> Engine::executeCardUse(CardUse use) {
             break;
     }
     for (int id : use.physical) finishTableCard(id);
+    if (use.type == CardType::NanManRuQin) {
+        for (int id : use.physical) {
+            if (id < 0 || card(id).type != CardType::NanManRuQin) continue;
+            for (int p = 0; p < playerCount(); ++p) {
+                if (p != use.user && alive(p) && hasSkill(p, "juxiang")) {
+                    if (gainDiscardCard(p, id)) {
+                        emitSkill(p, "巨象", player(p).general.name + " 获得结算完毕的【南蛮入侵】");
+                    }
+                }
+            }
+        }
+    }
 }
 
 Task<void> Engine::resolveBasicTao(CardUse use) {
@@ -821,10 +860,8 @@ Task<bool> Engine::wuxieWindow(const CardUse& use, int target, int startSeat, in
         if (finished_) co_return false;
         const int p = (startSeat + offset) % n;
         if (!alive(p)) continue;
-        std::vector<int> wuxieCards;
-        for (int id : player(p).hand) {
-            if (card(id).type == CardType::WuXieKeJi) wuxieCards.push_back(id);
-        }
+        bool dummyZhangba = false;
+        const std::vector<int> wuxieCards = responseCandidates(p, static_cast<int>(CardType::WuXieKeJi), dummyZhangba);
         if (wuxieCards.empty()) continue;
 
         ActionRequest req;
@@ -846,20 +883,24 @@ Task<bool> Engine::wuxieWindow(const CardUse& use, int target, int startSeat, in
         ActionResponse resp = co_await request(req);
         if (finished_) co_return false;
         if (resp.type == ResponseType::Pass) continue;
-        if (resp.type != ResponseType::RespondCard || resp.cardIds.size() != 1 ||
-            !isInHand(p, resp.cardIds[0]) || card(resp.cardIds[0]).type != CardType::WuXieKeJi) {
+        std::string usedSkill;
+        if ((resp.type != ResponseType::RespondCard && resp.type != ResponseType::PlayCard) ||
+            !interpretSelection(p, resp.cardIds, static_cast<int>(CardType::WuXieKeJi), ViewAsUse::Response, false, usedSkill)) {
             emit(makeEvent(RenderEventType::Error, p, "无懈可击响应无效"));
             continue;
         }
         const int wid = resp.cardIds[0];
-        moveHandCardsOut(p, {wid}, Zone::Table, -1);
-        RenderEvent ev = makeEvent(RenderEventType::Wuxie, p,
-                                   player(p).general.name + " 打出【无懈可击】，目标：" + player(target).general.name +
-                                       "（嵌套层数 " + std::to_string(depth + 1) + "）");
+        const Card& wc = card(wid);
+        moveOwnCardsOut(p, {wid}, Zone::Table);
+        const std::string wtext = usedSkill.empty()
+            ? (player(p).general.name + " 打出【无懈可击】，目标：" + player(target).general.name + "（嵌套层数 " + std::to_string(depth + 1) + "）")
+            : (player(p).general.name + " 发动【" + skillName(usedSkill) + "】，将 " + cardLabel(wc) + " 当【无懈可击】打出，目标：" + player(target).general.name);
+        RenderEvent ev = makeEvent(RenderEventType::Wuxie, p, wtext);
         ev.cardId = wid;
         ev.cardType = static_cast<int>(CardType::WuXieKeJi);
         ev.target = target;
         ev.value = depth + 1;
+        ev.skillId = usedSkill;
         emit(ev);
 
         // The Wuxie itself is a trick on the stack and can be nullified by a deeper Wuxie.
@@ -896,7 +937,7 @@ Task<bool> Engine::requestShan(int seat, const CardUse& contra, const std::strin
         bool hasBagua = false;
         if (!baguaTried && !ignoreArmor) {
             const int armor = equipOfCategory(seat, CardCategory::Armor);
-            hasBagua = armor >= 0 && card(armor).type == CardType::BaGuaZhen;
+            hasBagua = armor >= 0 ? card(armor).type == CardType::BaGuaZhen : hasSkill(seat, "bazhen");
         }
         bool hasHujia = false;
         if (!hujiaTried && allowHujia && hasSkill(seat, "hujia") && isLord(seat)) {
@@ -950,6 +991,13 @@ Task<bool> Engine::requestShan(int seat, const CardUse& contra, const std::strin
                 ev.cardType = static_cast<int>(CardType::Shan);
                 ev.targetIds = {contra.user};
                 emit(ev);
+                {
+                    TriggerContext sc;
+                    sc.source = seat;
+                    sc.target = contra.user;
+                    sc.cardType = static_cast<int>(CardType::Shan);
+                    co_await triggerEvent(TriggerEvent::ShanUsed, sc, seat);
+                }
                 co_return true;
             }
             baguaTried = true;
@@ -987,6 +1035,14 @@ Task<bool> Engine::requestShan(int seat, const CardUse& contra, const std::strin
             ev.skillId = usedSkill;
             emit(ev);
             finishTableCard(cid);
+            {
+                TriggerContext sc;
+                sc.source = seat;
+                sc.target = contra.user;
+                sc.cardId = cid;
+                sc.cardType = static_cast<int>(CardType::Shan);
+                co_await triggerEvent(TriggerEvent::ShanUsed, sc, seat);
+            }
             co_return true;
         }
         emit(makeEvent(RenderEventType::Error, seat, "【闪】响应无效，请重新选择"));
@@ -1091,7 +1147,7 @@ Task<bool> Engine::askPlaySha(int seat, int shaTarget, const CardUse* contra, co
         Suit suit = Suit::None;
         int rank = 0;
         if (cards.size() == 1 && prov.skillId != "zhangba") {
-            suit = card(cards[0]).suit;
+            suit = effectiveSuit(provider, card(cards[0]));
             rank = card(cards[0]).rank;
         }
         CardUse use;
@@ -1167,7 +1223,7 @@ Task<bool> Engine::performJijiangUse(int liuBei, int target) {
         Suit suit = Suit::None;
         int rank = 0;
         if (cards.size() == 1 && prov.skillId != "zhangba") {
-            suit = card(cards[0]).suit;
+            suit = effectiveSuit(ally, card(cards[0]));
             rank = card(cards[0]).rank;
         }
         CardUse use;
@@ -1289,9 +1345,70 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
         ctx.source = use.user;
         ctx.target = target;
         ctx.cardType = static_cast<int>(CardType::Sha);
+        ctx.value = static_cast<int>(use.type);
+        ctx.suit = use.suit;
+        ctx.cardIds = use.physical;
         co_await triggerEvent(TriggerEvent::TargetSpecified, ctx, use.user);
         if (finished_ || !alive(target)) co_return;
         if (ctx.flag) cannotShan = true;
+    }
+    if (finished_ || !alive(target) || !alive(use.user)) co_return;
+    {
+        TriggerContext bctx;
+        bctx.source = use.user;
+        bctx.target = target;
+        bctx.cardType = static_cast<int>(CardType::Sha);
+        bctx.value = static_cast<int>(use.type);
+        bctx.suit = use.suit;
+        bctx.cardIds = use.physical;
+        co_await triggerEvent(TriggerEvent::BecomeTarget, bctx, target);
+        if (finished_ || !alive(target) || !alive(use.user)) co_return;
+    }
+    // 刘禅【享乐】：成为其他角色使用【杀】的目标时，使用者须弃置一张基本牌，否则此【杀】无效。
+    if (hasSkill(target, "xiangle") && use.user != target) {
+        std::vector<int> basics;
+        for (int id : player(use.user).hand) {
+            if (isBasic(card(id).type)) basics.push_back(id);
+        }
+        bool discarded = false;
+        if (!basics.empty()) {
+            while (!finished_ && alive(use.user) && alive(target)) {
+                ActionRequest req;
+                req.kind = RequestKind::ChooseCards;
+                req.player = use.user;
+                req.title = "享乐";
+                req.prompt = "刘禅【享乐】：请弃置一张基本牌，否则此【杀】对刘禅无效";
+                req.skillId = "xiangle";
+                req.purpose = "xiangle_discard";
+                req.source = target;
+                req.target = use.user;
+                req.cardType = static_cast<int>(CardType::Sha);
+                req.cards = basics;
+                req.minCards = 1;
+                req.maxCards = 1;
+                req.canCancel = true;
+                const ActionResponse xresp = co_await request(req);
+                if (finished_) co_return;
+                if (xresp.type == ResponseType::Pass) break;
+                if ((xresp.type == ResponseType::Choose || xresp.type == ResponseType::RespondCard || xresp.type == ResponseType::Discard) &&
+                    xresp.cardIds.size() == 1 && isInHand(use.user, xresp.cardIds[0]) && isBasic(card(xresp.cardIds[0]).type)) {
+                    emitSkill(target, "享乐", player(use.user).general.name + " 弃置 " + cardLabel(xresp.cardIds[0]) + " 响应【享乐】");
+                    discardHandCards(use.user, {xresp.cardIds[0]}, "享乐");
+                    discarded = true;
+                    break;
+                }
+                emit(makeEvent(RenderEventType::Error, use.user, "享乐：请弃置一张基本牌或点击取消"));
+            }
+        }
+        if (finished_ || !alive(use.user) || !alive(target)) co_return;
+        if (!discarded) {
+            RenderEvent nev = makeEvent(RenderEventType::Nullify, target,
+                                        player(target).general.name + " 的【享乐】生效，此【杀】无效");
+            nev.target = use.user;
+            nev.cardType = static_cast<int>(CardType::Sha);
+            emit(nev);
+            co_return;
+        }
     }
 
     // Renwang Dun: black Sha has no effect.
@@ -1320,7 +1437,10 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
 
     bool dodged = false;
     if (!cannotShan && alive(target)) {
-        const int need = hasSkill(use.user, "wushuang") ? 2 : 1;
+        bool doubleShan = hasSkill(use.user, "wushuang");
+        if (hasSkill(use.user, "roulin") && player(target).general.gender == Gender::Female) doubleShan = true;
+        if (hasSkill(target, "roulin") && player(use.user).general.gender == Gender::Female) doubleShan = true;
+        const int need = doubleShan ? 2 : 1;
         bool all = true;
         for (int i = 0; i < need; ++i) {
             const std::string prompt = (need == 1)
@@ -1339,6 +1459,17 @@ Task<void> Engine::resolveShaTarget(const CardUse& use, int target) {
 
     if (dodged) {
         if (!alive(use.user) || !alive(target)) co_return;
+        {
+            TriggerContext dctx;
+            dctx.source = use.user;
+            dctx.target = target;
+            dctx.cardType = static_cast<int>(CardType::Sha);
+            dctx.value = static_cast<int>(use.type);
+            dctx.suit = use.suit;
+            dctx.cardIds = use.physical;
+            co_await triggerEvent(TriggerEvent::ShaDodged, dctx, use.user);
+            if (finished_ || !alive(use.user) || !alive(target)) co_return;
+        }
         const int wid = weaponCardId(use.user);
         const CardType wtype = wid >= 0 ? card(wid).type : CardType::Count;
         if (wtype == CardType::GuanShiFu) {
@@ -1578,6 +1709,19 @@ Task<void> Engine::resolveTrick(CardUse use) {
         case CardType::JueDou: {
             if (use.targets.empty()) co_return;
             const int target = use.targets[0];
+            if (!alive(target)) co_return;
+            {
+                TriggerContext tctx;
+                tctx.source = user;
+                tctx.target = target;
+                tctx.cardType = static_cast<int>(CardType::JueDou);
+                tctx.suit = use.suit;
+                tctx.cardIds = use.physical;
+                co_await triggerEvent(TriggerEvent::TargetSpecified, tctx, user);
+                if (finished_ || !alive(user) || !alive(target)) co_return;
+                co_await triggerEvent(TriggerEvent::BecomeTarget, tctx, target);
+                if (finished_ || !alive(user) || !alive(target)) co_return;
+            }
             co_await resolveDuel(user, target, use, true);
             co_return;
         }
@@ -1585,6 +1729,15 @@ Task<void> Engine::resolveTrick(CardUse use) {
             for (int target : use.targets) {
                 if (finished_) co_return;
                 if (!alive(target)) continue;
+                if (hasSkill(target, "huoshou") || hasSkill(target, "juxiang")) {
+                    RenderEvent ev = makeEvent(RenderEventType::Nullify, target,
+                                               player(target).general.name + " 的【" + (hasSkill(target, "huoshou") ? "祸首" : "巨象") +
+                                                   "】生效，【南蛮入侵】无效");
+                    ev.target = user;
+                    ev.cardType = static_cast<int>(CardType::NanManRuQin);
+                    emit(ev);
+                    continue;
+                }
                 const int armor = equipOfCategory(target, CardCategory::Armor);
                 if (armor >= 0 && card(armor).type == CardType::TengJia) {
                     RenderEvent ev = makeEvent(RenderEventType::Nullify, target,
@@ -1604,6 +1757,12 @@ Task<void> Engine::resolveTrick(CardUse use) {
                 if (!got && alive(target)) {
                     DamageInfo info;
                     info.source = user;
+                    for (int hs = 0; hs < playerCount(); ++hs) {
+                        if (alive(hs) && hasSkill(hs, "huoshou")) {
+                            info.source = hs;
+                            break;
+                        }
+                    }
                     info.cardType = static_cast<int>(CardType::NanManRuQin);
                     info.suit = use.suit;
                     info.rank = use.rank;
@@ -1787,7 +1946,7 @@ Task<void> Engine::resolveTrick(CardUse use) {
                 emit(makeEvent(RenderEventType::Error, target, "火攻展示无效，请重新选择一张手牌"));
             }
             if (finished_ || shown < 0 || !alive(user) || !alive(target)) co_return;
-            const Suit shownSuit = card(shown).suit;
+            const Suit shownSuit = effectiveSuit(target, card(shown));
             {
                 RenderEvent rev = makeEvent(RenderEventType::Info, target,
                                             player(target).general.name + " 展示了 " + cardLabel(shown) + "（火攻）");
@@ -1798,7 +1957,7 @@ Task<void> Engine::resolveTrick(CardUse use) {
             // （2）使用者可以弃置一张与其花色相同的手牌，若如此做则造成1点火焰伤害。
             std::vector<int> matching;
             for (int id : player(user).hand) {
-                if (card(id).suit == shownSuit) matching.push_back(id);
+                if (effectiveSuit(user, card(id)) == shownSuit) matching.push_back(id);
             }
             if (matching.empty()) co_return;
             while (!finished_ && alive(user) && alive(target)) {
@@ -1822,7 +1981,7 @@ Task<void> Engine::resolveTrick(CardUse use) {
                 if ((dresp.type == ResponseType::Choose || dresp.type == ResponseType::RespondCard ||
                      dresp.type == ResponseType::Discard) &&
                     dresp.cardIds.size() == 1 && isInHand(user, dresp.cardIds[0]) &&
-                    card(dresp.cardIds[0]).suit == shownSuit) {
+                    effectiveSuit(user, card(dresp.cardIds[0])) == shownSuit) {
                     const int discardId = dresp.cardIds[0];
                     emitSkill(user, "火攻", player(user).general.name + " 弃置 " + cardLabel(discardId) + "，对 " +
                                              player(target).general.name + " 造成1点火焰伤害");
@@ -1887,6 +2046,59 @@ Task<int> Engine::dealDamage(int target, int amount, const DamageInfo& info) {
     }
     if (dmg <= 0) co_return 0;
 
+    // 小乔【天香】：受到伤害时，可弃置一张红桃手牌并选择一名其他角色，将此伤害转移给该角色。
+    if (!info.noTianxiang && hasSkill(target, "tianxiang") && dmg > 0) {
+        std::vector<int> heartCards;
+        for (int id : player(target).hand) {
+            if (effectiveSuit(target, card(id)) == Suit::Heart) heartCards.push_back(id);
+        }
+        std::vector<std::string> options;
+        std::vector<int> optionSeats;
+        for (int p = 0; p < playerCount(); ++p) {
+            if (p == target || !alive(p)) continue;
+            options.push_back(player(p).general.name);
+            optionSeats.push_back(p);
+        }
+        if (!heartCards.empty() && !optionSeats.empty()) {
+            const int tidx = co_await chooseOption(target, "天香", "是否弃置一张红桃手牌，将此伤害转移给一名其他角色？请选择转移目标",
+                                                  options, optionSeats, "tianxiang", "tianxiang_target", info.source, target,
+                                                  info.cardType, true);
+            if (finished_) co_return 0;
+            if (tidx >= 0 && tidx < static_cast<int>(optionSeats.size()) && alive(optionSeats[static_cast<std::size_t>(tidx)])) {
+                const int recipient = optionSeats[static_cast<std::size_t>(tidx)];
+                ActionRequest req;
+                req.kind = RequestKind::ChooseCards;
+                req.player = target;
+                req.title = "天香";
+                req.prompt = "请弃置一张红桃手牌，将伤害转移给 " + player(recipient).general.name;
+                req.skillId = "tianxiang";
+                req.purpose = "tianxiang_card";
+                req.source = info.source;
+                req.target = recipient;
+                req.cards = heartCards;
+                req.minCards = 1;
+                req.maxCards = 1;
+                req.canCancel = true;
+                const ActionResponse resp = co_await request(req);
+                if (finished_) co_return 0;
+                if (resp.type != ResponseType::Pass && resp.cardIds.size() == 1 && isInHand(target, resp.cardIds[0]) &&
+                    effectiveSuit(target, card(resp.cardIds[0])) == Suit::Heart) {
+                    const int cost = resp.cardIds[0];
+                    emitSkill(target, "天香", player(target).general.name + " 弃置 " + cardLabel(cost) + "，将伤害转移给 " + player(recipient).general.name);
+                    discardHandCards(target, {cost}, "天香");
+                    DamageInfo transfer = info;
+                    transfer.noTianxiang = true;
+                    co_await dealDamage(recipient, dmg, transfer);
+                    if (!finished_ && alive(recipient)) {
+                        const int lost = std::max(0, player(recipient).maxHp - player(recipient).hp);
+                        if (lost > 0) drawCards(recipient, lost);
+                    }
+                    co_return 0;
+                }
+            }
+        }
+    }
+
     PlayerState& victim = players_[static_cast<std::size_t>(target)];
     // 受到非连环的属性伤害：此伤害结算中该角色重置（解除连环状态）；结算结束后触发连环传导。
     const bool wasChained = victim.chained;
@@ -1912,7 +2124,12 @@ Task<int> Engine::dealDamage(int target, int amount, const DamageInfo& info) {
     ev.targetIds = {target};
     emit(ev);
 
-    if (victim.hp <= 0) {
+    bool buquSurvives = false;
+    if (victim.hp <= 0 && hasSkill(target, "buqu")) {
+        buquSurvives = co_await checkBuquAfterHpLoss(target);
+        if (finished_) co_return dmg;
+    }
+    if (alive(target) && player(target).hp <= 0 && !buquSurvives) {
         co_await settleDying(target, info.source);
     }
     if (finished_) co_return dmg;
@@ -1921,9 +2138,22 @@ Task<int> Engine::dealDamage(int target, int amount, const DamageInfo& info) {
         ctx.source = info.source;
         ctx.target = target;
         ctx.cardType = info.cardType;
+        ctx.suit = info.suit;
         ctx.amount = dmg;
         ctx.cardIds = info.physical;
         co_await triggerEvent(TriggerEvent::DamageDone, ctx, target);
+        if (finished_) co_return dmg;
+    }
+    {
+        TriggerContext actx;
+        actx.source = info.source;
+        actx.target = target;
+        actx.cardType = info.cardType;
+        actx.suit = info.suit;
+        actx.amount = dmg;
+        actx.cardIds = info.physical;
+        actx.value = static_cast<int>(info.nature);
+        co_await triggerEvent(TriggerEvent::AfterDamage, actx, -1);
         if (finished_) co_return dmg;
     }
 
@@ -1964,11 +2194,48 @@ Task<void> Engine::loseHp(int seat, int amount) {
     ev.targetHp = p.hp;
     ev.targetMaxHp = p.maxHp;
     emit(ev);
-    if (p.hp <= 0) co_await settleDying(seat, -1);
+    if (p.hp <= 0) {
+        bool buquSurvives = false;
+        if (hasSkill(seat, "buqu")) {
+            buquSurvives = co_await checkBuquAfterHpLoss(seat);
+            if (finished_) co_return;
+        }
+        if (alive(seat) && player(seat).hp <= 0 && !buquSurvives) co_await settleDying(seat, -1);
+    }
 }
 
 Task<void> Engine::settleDying(int dying, int killer) {
     if (finished_ || !alive(dying)) co_return;
+    // 庞统【涅槃】：限定技，濒死时可以弃置区域内所有牌、复原武将牌、摸三张牌并回复体力至3点。
+    if (hasSkill(dying, "niepan") && !isLimitedUsed(dying, "niepan")) {
+        const bool yes = co_await askYesNo(dying, "涅槃", "是否发动限定技【涅槃】？弃置区域内所有牌，复原武将牌，摸三张牌并回复体力至3点",
+                                           "niepan", "niepan", dying);
+        if (finished_) co_return;
+        if (yes && alive(dying)) {
+            markLimitedUsed(dying, "niepan");
+            PlayerState& dp = players_[static_cast<std::size_t>(dying)];
+            const std::vector<int> handCopy = dp.hand;
+            for (int id : handCopy) attachToZone(id, Zone::Discard, -1);
+            const std::vector<int> equipCopy = dp.equips;
+            for (int id : equipCopy) attachToZone(id, Zone::Discard, -1);
+            const std::vector<int> judgeCopy = dp.judge;
+            for (int id : judgeCopy) attachToZone(id, Zone::Discard, -1);
+            dp.turnedOver = false;
+            dp.chained = false;
+            dp.drunk = false;
+            dp.skills = dp.general.skills;
+            drawCards(dying, 3);
+            dp.hp = std::min(dp.maxHp, 3);
+            if (dp.hp < 1) dp.hp = 1;
+            emitSkill(dying, "涅槃", dp.general.name + " 发动【涅槃】，复原武将牌，摸三张牌并回复体力至 " + std::to_string(dp.hp) + " 点");
+            RenderEvent saved = makeEvent(RenderEventType::Saved, dying, dp.general.name + " 从涅槃中重生");
+            saved.value = dp.hp;
+            saved.targetHp = dp.hp;
+            saved.targetMaxHp = dp.maxHp;
+            emit(saved);
+            co_return;
+        }
+    }
     {
         RenderEvent ev = makeEvent(RenderEventType::Dying, dying, player(dying).general.name + " 处于濒死状态，等待【桃】救援");
         ev.target = dying;
@@ -1984,13 +2251,28 @@ Task<void> Engine::settleDying(int dying, int killer) {
         if (!alive(dying) || player(dying).hp > 0) break;
         const int p = (rescueStart + step) % n;
         if (!alive(p)) continue;
+        // 贾诩【完杀】：其回合内除濒死角色本人外，其他角色不能使用【桃】。
+        if (p != dying && currentPlayer_ >= 0 && currentPlayer_ < n && hasSkill(currentPlayer_, "wansha")) continue;
         while (!finished_ && alive(dying) && player(dying).hp <= 0) {
             bool dummyZhangba = false;
             std::vector<int> candidates = responseCandidates(p, static_cast<int>(CardType::Tao), dummyZhangba);
-            // 【酒】（使用方法Ⅱ）：仅处于濒死状态的角色本人可以使用酒回复1点体力（不可救他人）。
+            // 【酒】（使用方法Ⅱ）：仅处于濒死状态的角色本人可以使用酒回复1点体力（不可救他人）；含酒池转化的黑桃手牌。
             if (p == dying) {
                 for (int id : player(p).hand) {
-                    if (card(id).type == CardType::Jiu && !hasId(candidates, id)) candidates.push_back(id);
+                    if (hasId(candidates, id)) continue;
+                    bool asJiu = card(id).type == CardType::Jiu;
+                    if (!asJiu) {
+                        for (const std::string& sid : player(p).skills) {
+                            auto sit = skillIndex_.find(sid);
+                            if (sit == skillIndex_.end()) continue;
+                            ISkill& sk = *skills_[static_cast<std::size_t>(sit->second)];
+                            if (sk.viewAs(*this, p, card(id), ViewAsUse::Response, static_cast<int>(CardType::Jiu)) == static_cast<int>(CardType::Jiu)) {
+                                asJiu = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (asJiu) candidates.push_back(id);
                 }
             }
             if (candidates.empty()) break;
@@ -2023,8 +2305,25 @@ Task<void> Engine::settleDying(int dying, int killer) {
                 continue;
             }
             const int cid = resp.cardIds[0];
-            const bool usingJiu = p == dying && isInHand(p, cid) && card(cid).type == CardType::Jiu;
-            std::string usedSkill;
+            bool usingJiu = false;
+            std::string jiuSkill;
+            if (p == dying && isInHand(p, cid)) {
+                if (card(cid).type == CardType::Jiu) {
+                    usingJiu = true;
+                } else {
+                    for (const std::string& sid : player(p).skills) {
+                        auto sit = skillIndex_.find(sid);
+                        if (sit == skillIndex_.end()) continue;
+                        ISkill& sk = *skills_[static_cast<std::size_t>(sit->second)];
+                        if (sk.viewAs(*this, p, card(cid), ViewAsUse::Response, static_cast<int>(CardType::Jiu)) == static_cast<int>(CardType::Jiu)) {
+                            usingJiu = true;
+                            jiuSkill = sid;
+                            break;
+                        }
+                    }
+                }
+            }
+            std::string usedSkill = jiuSkill;
             if (!usingJiu &&
                 !interpretSelection(p, resp.cardIds, static_cast<int>(CardType::Tao), ViewAsUse::Response, false, usedSkill)) {
                 emit(makeEvent(RenderEventType::Error, p, "【桃】响应无效，请重新选择"));
@@ -2033,8 +2332,10 @@ Task<void> Engine::settleDying(int dying, int killer) {
             const std::string label = cardLabel(cid);
             moveOwnCardsOut(p, {cid}, Zone::Table);
             std::string text = player(p).general.name;
-            if (usingJiu) text += " 使用【酒】自救";
-            else {
+            if (usingJiu) {
+                if (usedSkill.empty()) text += " 使用【酒】自救";
+                else text += " 发动【" + skillName(usedSkill) + "】，将 " + label + " 当【酒】使用自救";
+            } else {
                 if (usedSkill.empty()) text += " 使用了 " + label;
                 else text += " 发动【" + skillName(usedSkill) + "】，将 " + label + " 当【桃】使用";
                 text += " 救助 " + player(dying).general.name;
@@ -2078,10 +2379,25 @@ Task<void> Engine::killPlayer(int victim, int killer) {
     v.luoyi = false;
     v.drunk = false;
     v.chained = false;
+    v.turnedOver = false;
     RenderEvent death = makeEvent(RenderEventType::Death, victim, v.general.name + " 阵亡");
     death.target = killer;
     death.cardType = static_cast<int>(v.role);
     emit(death);
+
+    // 曹丕【行殇】等阵亡时技能：在弃置遗牌前触发，可先行获得其所有牌。
+    {
+        TriggerContext dctx;
+        dctx.target = victim;
+        dctx.source = killer;
+        dctx.cardType = static_cast<int>(v.role);
+        co_await triggerEvent(TriggerEvent::Death, dctx, -1);
+    }
+    // 蔡文姬【断肠】：杀死蔡文姬的角色失去所有武将技能。
+    if (hasSkill(victim, "duanchang") && killer >= 0 && killer < playerCount() && killer != victim && alive(killer)) {
+        loseAllSkills(killer);
+        emitSkill(victim, "断肠", player(killer).general.name + " 杀死 " + v.general.name + "，失去所有武将技能");
+    }
 
     // Discard every card in all zones; dead characters do not trigger skills.
     std::vector<int> handCopy = v.hand;
@@ -2099,6 +2415,13 @@ Task<void> Engine::killPlayer(int victim, int killer) {
     v.hand.clear();
     v.equips.clear();
     v.judge.clear();
+    for (CardPile& pile : v.piles) {
+        const std::vector<int> pileCopy = pile.cardIds;
+        for (int id : pileCopy) attachToZone(id, Zone::Discard, -1);
+    }
+    v.piles.clear();
+    v.activeHuashenGeneral.clear();
+    v.activeHuashenSkill.clear();
 
     checkVictory();
     if (finished_ || killer < 0 || killer >= playerCount() || killer == victim || !alive(killer)) co_return;

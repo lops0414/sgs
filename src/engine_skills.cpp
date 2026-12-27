@@ -112,6 +112,17 @@ Task<JudgeResult> Engine::judgeInternal(int owner, const std::string& reason, bo
     co_await triggerEvent(TriggerEvent::JudgeDone, done, owner);
     if (finished_) co_return result;
 
+    // 曹丕【颂威】：其他魏势力角色的黑色判定牌生效后，其可以令主公曹丕摸一张牌。
+    if (isBlack(result.card.suit)) {
+        for (int p = 0; p < playerCount(); ++p) {
+            if (p == owner || !alive(p)) continue;
+            if (!isLord(p) || !hasSkill(p, "songwei") || player(p).general.kingdom != Kingdom::Wei) continue;
+            if (player(owner).general.kingdom != Kingdom::Wei) continue;
+            drawCards(p, 1);
+            emitSkill(p, "颂威", player(owner).general.name + " 的黑色判定牌生效，" + player(p).general.name + " 摸一张牌");
+        }
+    }
+
     if (autoDiscard) finishTableCard(finalId);
     co_return result;
 }

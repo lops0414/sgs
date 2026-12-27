@@ -13,6 +13,9 @@ std::vector<Card> buildStandardDeck();
 std::vector<Card> buildMilitaryExpansion();
 std::vector<Card> buildGameDeck(DeckMode mode);
 
+// 风火林山扩展武将及技能（按 GameConfig::expansionMask 开关注册）。
+void installExpansionContent(Engine& engine);
+
 // Standard pack: 108 cards + 25 generals + every standard skill.
 class StandardPack final : public IExpansionPack {
 public:

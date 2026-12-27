@@ -29,6 +29,7 @@ struct ReplayData {
     int humanSeats = 1;
     std::string humanHero;
     DeckMode deckMode = DeckMode::Standard;  // 旧录像缺省为旧标准 108 牌
+    unsigned expansionMask = 0xFu;            // 扩展武将包位掩码（风/火/林/山）
     TurnTimerMode timerMode = TurnTimerMode::Unlimited;
     int turnTimeMs = 30000;
     std::vector<ReplaySeat> seats;

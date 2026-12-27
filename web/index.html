@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=20261228-military2a">
+<link rel="stylesheet" href="./style.css?v=20261228-exp2b">
 </head>
 <body>
   <div id="app" class="app">
@@ -153,6 +153,7 @@
               <div class="seat-card hero-card">
                 <img class="seat-art hero-art" id="selfArt" alt="" draggable="false">
                 <div class="seat-scrim hero-scrim" aria-hidden="true"></div>
+                <div class="pile-badges" id="selfPiles" aria-label="武将牌上牌堆"></div>
                 <div class="hero-top">
                   <span class="kingdom" id="selfKingdom"></span>
                   <span class="seat-name self-name" id="selfName"></span>
@@ -165,6 +166,7 @@
               </div>
               <span class="state-badge state-chain hidden" id="selfChain" title="横置：受到属性伤害时将触发连环传导">横置</span>
               <span class="state-badge state-drunk hidden" id="selfDrunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>
+              <span class="state-badge state-flipped hidden" id="selfFlipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>
               <div class="hand-count hero-hand" id="selfHand" aria-live="off"></div>
               <div class="seat-phase hero-phase hidden" id="selfPhase" role="status"></div>
               <div class="self-float-layer" id="selfFloatLayer" aria-hidden="true"></div>
@@ -210,6 +212,15 @@
             <span>玩家人数</span>
             <select id="setPlayers"></select>
           </label>
+          <div class="field">
+            <span>扩展武将包</span>
+            <span class="row expansion-toggles">
+              <label><input type="checkbox" id="setWind" checked> 风</label>
+              <label><input type="checkbox" id="setFire" checked> 火</label>
+              <label><input type="checkbox" id="setForest" checked> 林</label>
+              <label><input type="checkbox" id="setMountain" checked> 山</label>
+            </span>
+          </div>
           <label class="field">
             <span>牌库模式</span>
             <select id="setDeckMode">
@@ -309,6 +320,6 @@
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
 
-<script type="module" src="./app.js?v=20261228-military2a"></script>
+<script type="module" src="./app.js?v=20261228-exp2b"></script>
 </body>
 </html>

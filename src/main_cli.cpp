@@ -936,8 +936,8 @@ void testGenerals() {
     checkInt("群势力武将 = 3", kingdomCount[3], 3);
 
     Engine probe(GameConfig{});
-    checkInt("引擎注册武将数 = 25", static_cast<int>(probe.generalIds().size()), 25);
-    checkInt("引擎注册武将名数 = 25", static_cast<int>(probe.generalNames().size()), 25);
+    checkInt("引擎默认注册武将数 = 57（标准25 + 风火林山32）", static_cast<int>(probe.generalIds().size()), 57);
+    checkInt("引擎默认注册武将名数 = 57", static_cast<int>(probe.generalNames().size()), 57);
     check(probe.findSeatByGeneral("caocao") == -1, "未开局时按武将查找座位返回 -1");
 
     const char* lordIds[3] = {"caocao", "liubei", "sunquan"};
@@ -4574,6 +4574,8 @@ void testMilitaryEquipment() {
     }
 }
 
+#include "expansion_tests.inc"
+
 struct AiRun {
     bool finished = false;
     int actions = 0;
@@ -4755,6 +4757,18 @@ int runAll() {
     testHuoGong();
     testBingLiang();
     testMilitaryEquipment();
+    testExpansionPacks();
+    testFlipAndLoseHp();
+    testWindShensuJushou();
+    testWindLiegongKuanggu();
+    testWindXiaoqiaoZhoutai();
+    testWindZhangjiaoYuji();
+    testFireGenerals();
+    testFireGenerals2();
+    testForestGenerals1();
+    testForestGenerals2();
+    testMountainGenerals1();
+    testMountainGenerals2();
     testXiaojiEquipReplace();
     testLianyingImmediate();
     testRende();

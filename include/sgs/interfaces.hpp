@@ -114,6 +114,13 @@ struct PlayerView {
     bool alive = true;
     bool chained = false;  // reserved for ties (expansion)
     bool drunk = false;    // 酒（使用方法Ⅰ）标记：本回合下一张【杀】伤害基数+1
+    bool turnedOver = false;  // 武将牌背面朝上：下次回合开始时翻回正面并跳过整个回合
+    std::vector<CardPile> piles;       // 武将牌上的牌堆（田 / 不屈 / 化身 等）
+    std::string activeHuashenGeneral; // 左慈当前选定化身武将 id
+    std::string activeHuashenGeneralName;
+    std::string activeHuashenSkill;   // 当前声明获得的化身技能 id
+    std::string activeHuashenSkillName;
+    std::vector<std::string> usedLimitedSkills;
     bool isCurrent = false;
     bool isLord = false;
     int attackRange = 1;
@@ -178,6 +185,7 @@ enum class RenderEventType : std::uint8_t {
     GameOver,
     Error,
     Info,
+    Pindian,       // 拼点亮牌：cardIds = {发起者拼点牌, 目标拼点牌}，value/value2 = 点数
 };
 
 inline const char* renderEventTypeName(RenderEventType t) noexcept {
@@ -207,6 +215,7 @@ inline const char* renderEventTypeName(RenderEventType t) noexcept {
         case RenderEventType::GameOver: return "game_over";
         case RenderEventType::Error: return "error";
         case RenderEventType::Info: return "info";
+        case RenderEventType::Pindian: return "pindian";
     }
     return "info";
 }

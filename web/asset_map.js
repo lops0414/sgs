@@ -33,6 +33,15 @@ export const GENERAL_ART = {
   huatuo: 'huatuo.jpg',
   lvbu: 'lvbu.jpg',
   diaochan: 'diaochan.jpg',
+  // ---- 风火林山 32 名扩展武将 ----
+  xiahouyuan: 'xiahouyuan.jpg', caoren: 'caoren.jpg', huangzhong: 'huangzhong.jpg', weiyan: 'weiyan.jpg',
+  xiaoqiao: 'xiaoqiao.jpg', zhoutai: 'zhoutai.jpg', zhangjiao: 'zhangjiao.jpg', yuji: 'yuji.jpg',
+  dianwei: 'dianwei.jpg', xunyu: 'xunyu.jpg', wolong: 'wolong.jpg', pangtong: 'pangtong.jpg',
+  taishici: 'taishici.jpg', pangde: 'pangde.jpg', yuanshao: 'yuanshao.jpg', yanliangwenchou: 'yanliangwenchou.jpg',
+  xuhuang: 'xuhuang.jpg', caopi: 'caopi.jpg', menghuo: 'menghuo.jpg', zhurong: 'zhurong.jpg',
+  sunjian: 'sunjian.jpg', lusu: 'lusu.jpg', dongzhuo: 'dongzhuo.jpg', jiaxu: 'jiaxu.jpg',
+  zhanghe: 'zhanghe.jpg', dengai: 'dengai.jpg', jiangwei: 'jiangwei.jpg', liushan: 'liushan.jpg',
+  sunce: 'sunce.jpg', zhangzhaozhanghong: 'zhangzhaozhanghong.jpg', zuoci: 'zuoci.jpg', caiwenji: 'caiwenji.jpg',
 };
 
 /** 牌名（typeName）-> 无名杀卡牌图 key（web/assets/cards/<key>.png） */

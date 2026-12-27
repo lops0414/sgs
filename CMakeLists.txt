@@ -14,6 +14,8 @@ add_library(sgs_core STATIC
     src/engine_cards.cpp
     src/engine_skills.cpp
     src/standard_pack.cpp
+    src/expansion_helpers.cpp
+    src/expansion_pack.cpp
     src/ai.cpp
     src/replay.cpp
 )

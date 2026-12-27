@@ -365,6 +365,7 @@ struct GeneralDef {
     Gender gender = Gender::Male;
     int maxHp = 4;
     std::vector<std::string> skills;
+    std::string pack = "standard";  // standard / wind / fire / forest / mountain
 };
 
 enum class DamageNature : std::uint8_t { Normal = 0, Fire = 1, Thunder = 2 };
@@ -389,6 +390,26 @@ enum class TurnTimerMode : std::uint8_t { Unlimited = 0, Limited = 1 };
 // 牌库模式：军争 160 牌为默认；标准 108 牌保留用于回归 / 兼容。
 enum class DeckMode : std::uint8_t { Standard = 0, Military = 1 };
 
+// 扩展武将包位掩码（GameConfig::expansionMask）：默认全开 = 标准25 + 风火林山32 = 57 将。
+enum ExpansionBit : unsigned { ExpansionWind = 1u, ExpansionFire = 2u, ExpansionForest = 4u, ExpansionMountain = 8u };
+inline const char* expansionPackName(unsigned bit) noexcept {
+    switch (bit) {
+        case ExpansionWind: return "wind";
+        case ExpansionFire: return "fire";
+        case ExpansionForest: return "forest";
+        case ExpansionMountain: return "mountain";
+        default: return "standard";
+    }
+}
+
+// 武将牌上的独立牌堆（田 / 不屈 / 创 等）：物理牌以 cardIds 记录，武将牌化身等非牌面身份以 labels 记录。
+struct CardPile {
+    std::string name;
+    bool faceUp = true;
+    std::vector<int> cardIds;
+    std::vector<std::string> labels;
+};
+
 inline const char* deckModeKey(DeckMode m) noexcept { return m == DeckMode::Military ? "military" : "standard"; }
 inline DeckMode deckModeFromKey(std::string_view key) noexcept { return key == "standard" ? DeckMode::Standard : DeckMode::Military; }
 inline int deckSizeForMode(DeckMode m) noexcept { return m == DeckMode::Military ? 160 : 108; }
@@ -397,6 +418,7 @@ struct GameConfig {
     std::uint32_t seed = 20261227u;
     int playerCount = 5;
     DeckMode deckMode = DeckMode::Military;  // 默认军争篇 160 牌；可选 Standard 108 牌
+    unsigned expansionMask = 0xFu;          // 风/火/林/山 扩展武将开关（默认全开 57 将）
     int humanSeats = 1;            // 0 = all-AI spectacle, 1 = human controls seat 0 (the lord)
     std::string humanHero;         // empty = random hero for seat 0 (only used when humanSeats > 0)
     TurnTimerMode timerMode = TurnTimerMode::Unlimited;

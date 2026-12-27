@@ -14,7 +14,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261228-military2a';
+const ASSET_VERSION = '20261228-exp2b';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -63,6 +63,7 @@ const FEED_CLASS = {
   shuffle: 'ev-phase',
   error: 'ev-error',
   info: 'ev-system',
+  pindian: 'ev-pindian',
 };
 
 const STORAGE_KEY = 'sgs_stage1_settings_v1';
@@ -111,6 +112,7 @@ const state = {
     seed: 20261227,
     hero: '',
     deckMode: 'military',
+    expansions: { wind: true, fire: true, forest: true, mountain: true },
     timerLimited: false,
     timerSeconds: 30,
     aiDelay: 400,
@@ -272,6 +274,13 @@ function loadSettings() {
   state.settings.seed = Number(state.settings.seed) >>> 0;
   state.settings.hero = typeof state.settings.hero === 'string' ? state.settings.hero : '';
   state.settings.deckMode = ['military', 'standard'].includes(state.settings.deckMode) ? state.settings.deckMode : 'military';
+  const exp = state.settings.expansions && typeof state.settings.expansions === 'object' ? state.settings.expansions : {};
+  state.settings.expansions = {
+    wind: exp.wind !== false,
+    fire: exp.fire !== false,
+    forest: exp.forest !== false,
+    mountain: exp.mountain !== false,
+  };
   state.settings.timerSeconds = Math.max(5, Math.min(300, Number(state.settings.timerSeconds) || 30));
   state.settings.timerLimited = Boolean(state.settings.timerLimited);
   state.settings.aiDelay = Math.max(0, Math.min(1500, Number(state.settings.aiDelay) || 0));
@@ -284,6 +293,14 @@ function saveSettings() {
   } catch (err) {
     /* 忽略写入失败 */
   }
+}
+
+function packToggleEnabled(pack) {
+  if (!pack || pack === 'standard') return true;
+  const ids = { wind: 'setWind', fire: 'setFire', forest: 'setForest', mountain: 'setMountain' };
+  const el = ids[pack] ? $(ids[pack]) : null;
+  if (el) return Boolean(el.checked);
+  return !state.settings.expansions || state.settings.expansions[pack] !== false;
 }
 
 function fillSettingsOptions() {
@@ -310,6 +327,7 @@ function fillSettingsOptions() {
     group.label = `${kingdom}势力`;
     for (const g of generals) {
       if (g.kingdomName !== kingdom) continue;
+      if (!packToggleEnabled(g.pack || 'standard')) continue;
       const opt = document.createElement('option');
       opt.value = g.id;
       opt.textContent = `${g.name} · ${g.maxHp} 体力 · ${g.title}`;
@@ -324,6 +342,10 @@ function syncFormFromSettings() {
   $('setPlayers').value = String(s.players);
   $('setSeed').value = String(s.seed);
   $('setHero').value = s.hero || '';
+  if ($('setWind')) $('setWind').checked = s.expansions.wind !== false;
+  if ($('setFire')) $('setFire').checked = s.expansions.fire !== false;
+  if ($('setForest')) $('setForest').checked = s.expansions.forest !== false;
+  if ($('setMountain')) $('setMountain').checked = s.expansions.mountain !== false;
   if ($('setDeckMode')) $('setDeckMode').value = s.deckMode === 'standard' ? 'standard' : 'military';
   $('setTimerLimited').checked = Boolean(s.timerLimited);
   $('setTimerSeconds').value = String(s.timerSeconds);
@@ -340,6 +362,14 @@ function readFormToSettings() {
   s.seed = Number.isFinite(seedRaw) && seedRaw >= 0 ? seedRaw >>> 0 : 20261227;
   s.hero = $('setHero').value || '';
   s.deckMode = $('setDeckMode') && $('setDeckMode').value === 'standard' ? 'standard' : 'military';
+  if ($('setWind')) {
+    s.expansions = {
+      wind: $('setWind').checked,
+      fire: $('setFire').checked,
+      forest: $('setForest').checked,
+      mountain: $('setMountain').checked,
+    };
+  }
   s.timerLimited = Boolean($('setTimerLimited').checked);
   s.timerSeconds = Math.max(5, Math.min(300, Math.floor(Number($('setTimerSeconds').value)) || 30));
   s.aiDelay = Math.max(0, Math.min(1500, Math.floor(Number($('setAiDelay').value)) || 0));
@@ -434,6 +464,22 @@ function bindUi() {
     $('setSeed').value = String(seed);
   });
   $('setHero').addEventListener('change', updateHeroInfo);
+  const packToggleKeys = { setWind: 'wind', setFire: 'fire', setForest: 'forest', setMountain: 'mountain' };
+  for (const id of Object.keys(packToggleKeys)) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener('change', () => {
+      state.settings.expansions[packToggleKeys[id]] = Boolean(el.checked);
+      const currentHero = $('setHero').value;
+      const currentPlayers = $('setPlayers').value;
+      fillSettingsOptions();
+      if (Array.from($('setPlayers').options).some((o) => o.value === currentPlayers)) $('setPlayers').value = currentPlayers;
+      const still = Array.from($('setHero').options).some((o) => o.value === currentHero);
+      $('setHero').value = still ? currentHero : '';
+      updateHeroInfo();
+      saveSettings();
+    });
+  }
   $('setAiDelay').addEventListener('input', () => {
     $('aiDelayVal').textContent = `${$('setAiDelay').value} ms`;
   });
@@ -570,6 +616,12 @@ function startNewGame() {
     humanSeats: 1,
     humanHero: s.hero || '',
     deckMode: s.deckMode === 'standard' ? 'standard' : 'military',
+    expansions: {
+      wind: s.expansions.wind !== false,
+      fire: s.expansions.fire !== false,
+      forest: s.expansions.forest !== false,
+      mountain: s.expansions.mountain !== false,
+    },
     timerMode: s.timerLimited ? 'limited' : 'unlimited',
     turnTimeMs: Math.max(5, Number(s.timerSeconds) || 30) * 1000,
   };
@@ -1073,6 +1125,10 @@ function applyEvent(ev) {
       enqueueEventCard(ev);
       spawnTargetLines(ev);
       break;
+    case 'pindian':
+      spawnPindianFx(ev);
+      showBanner(ev.text);
+      break;
     case 'turn_start':
     case 'nullify':
     case 'game_over':
@@ -1084,6 +1140,43 @@ function applyEvent(ev) {
     default:
       break;
   }
+}
+
+function spawnPindianFx(ev) {
+  const fx = $('fxLayer');
+  if (!fx) return;
+  const ids = Array.isArray(ev.cardIds) ? ev.cardIds : [];
+  const wrap = document.createElement('div');
+  wrap.className = 'pindian-fx';
+  const title = document.createElement('div');
+  title.className = 'pindian-title';
+  title.textContent = ev.text || '拼点';
+  wrap.appendChild(title);
+  const row = document.createElement('div');
+  row.className = 'pindian-cards';
+  ids.slice(0, 2).forEach((id, idx) => {
+    const c = cardInfoById(id);
+    const card = document.createElement('div');
+    const red = c && (c.suit === 1 || c.suit === 3);
+    card.className = 'pindian-card ' + (red ? 'red' : 'black');
+    const rank = document.createElement('strong');
+    rank.className = 'pindian-rank';
+    rank.textContent = c ? (c.rankName || '?') : '?';
+    const label = document.createElement('span');
+    label.textContent = c ? (c.typeName || '牌') : '牌';
+    card.appendChild(rank);
+    card.appendChild(label);
+    row.appendChild(card);
+    if (idx === 0) {
+      const vs = document.createElement('span');
+      vs.className = 'pindian-vs';
+      vs.textContent = 'VS';
+      row.appendChild(vs);
+    }
+  });
+  wrap.appendChild(row);
+  fx.appendChild(wrap);
+  setTimeout(() => wrap.remove(), 2100);
 }
 
 function spawnFloat(seat, text, cls) {
@@ -2095,6 +2188,7 @@ function seatHtml(p, snap, humanSeat) {
     <div class="seat-card">
       <img class="seat-art" alt="" draggable="false" loading="lazy">
       <div class="seat-scrim" aria-hidden="true"></div>
+      <div class="pile-badges">${pileBadgeSpans(p)}</div>
       <div class="seat-head">
         <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
         <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
@@ -2110,12 +2204,39 @@ function seatHtml(p, snap, humanSeat) {
     <div class="seat-badges">${flags.join('')}</div>
     ${p.alive && p.chained ? '<span class="state-badge state-chain" title="横置：受到属性伤害时将触发连环传导">横置</span>' : ''}
     ${p.alive && p.drunk ? '<span class="state-badge state-drunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
+    ${p.turnedOver ? '<span class="state-badge state-flipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>' : ''}
     <span class="seat-flash" aria-hidden="true"></span>
     <span class="target-check" aria-hidden="true"></span>`;
 }
 
 function handCountHtml(n) {
   return `<span class="hc-icon" aria-hidden="true"></span><strong class="hc-num">${esc(n == null ? 0 : n)}</strong>`;
+}
+
+function pileDetailText(pile) {
+  const names = [];
+  for (const id of pile.cardIds || []) {
+    const c = cardInfoById(id);
+    names.push(c ? `${c.typeName || '牌'}${c.suitSymbol || ''}${c.rankName || ''}` : `#${id}`);
+  }
+  for (const gid of pile.labels || []) {
+    const g = ((state.meta && state.meta.generals) || []).find((x) => x.id === gid);
+    names.push(g ? `${g.name}（${g.title || '化身'}）` : gid);
+  }
+  return names.length ? names.join('、') : '暂无牌';
+}
+
+function pileBadgeSpans(p) {
+  if (!p || !Array.isArray(p.piles)) return '';
+  return p.piles.map((pile) => {
+    const count = Number(pile.count) || ((pile.cardIds || []).length + (pile.labels || []).length);
+    if (!count) return '';
+    const name = pile.name || '牌堆';
+    const title = `${name}×${count}`;
+    const desc = `${p.generalName || '该角色'}武将牌上的${name}牌堆：${pileDetailText(pile)}`;
+    const stateText = pile.faceUp === false ? '暗置' : '明置';
+    return `<span class="pile-badge${pile.faceUp === false ? ' facedown' : ''}" tabindex="0" data-tip-title="${esc(title)}" data-tip-desc="${esc(desc)}" data-tip-state="${stateText}">${esc(title)}</span>`;
+  }).join('');
 }
 
 // ---------------------------------------------------------------------------
@@ -2594,6 +2715,7 @@ function createSeatEl(p, snap, humanSeat) {
   if (p.alive && p.hp <= 1) el.classList.add('low-hp');
   if (p.alive && p.chained) el.classList.add('chained');
   if (p.alive && p.drunk) el.classList.add('drunk');
+  if (p.turnedOver) el.classList.add('turned-over');
   const artUrl = generalArtUrl(p.generalId);
   if (!artUrl) el.classList.add('no-art');
   el.innerHTML = seatHtml(p, snap, humanSeat);
@@ -2806,9 +2928,11 @@ function renderSelfHero() {
   if (!p) {
     host.classList.add('empty', 'no-art');
     host.removeAttribute('data-seat');
-    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn', 'chained', 'drunk');
+    host.classList.remove('current', 'dead', 'low-hp', 'is-active-turn', 'chained', 'drunk', 'turned-over');
     if ($('selfChain')) $('selfChain').classList.add('hidden');
     if ($('selfDrunk')) $('selfDrunk').classList.add('hidden');
+    if ($('selfFlipped')) $('selfFlipped').classList.add('hidden');
+    if ($('selfPiles')) $('selfPiles').innerHTML = '';
     if (art) art.removeAttribute('src');
     $('selfKingdom').className = 'kingdom';
     $('selfKingdom').textContent = '';
@@ -2836,8 +2960,11 @@ function renderSelfHero() {
   host.classList.toggle('low-hp', Boolean(p.alive && p.hp <= 1));
   host.classList.toggle('chained', Boolean(p.alive && p.chained));
   host.classList.toggle('drunk', Boolean(p.alive && p.drunk));
+  host.classList.toggle('turned-over', Boolean(p.alive && p.turnedOver));
   if ($('selfChain')) $('selfChain').classList.toggle('hidden', !(p.alive && p.chained));
   if ($('selfDrunk')) $('selfDrunk').classList.toggle('hidden', !(p.alive && p.drunk));
+  if ($('selfFlipped')) $('selfFlipped').classList.toggle('hidden', !(p.alive && p.turnedOver));
+  if ($('selfPiles')) $('selfPiles').innerHTML = pileBadgeSpans(p);
   host.classList.remove('human');
   host.title = `${p.generalName || ''} · ${p.title || ''}`;
 

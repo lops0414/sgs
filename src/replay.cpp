@@ -84,6 +84,7 @@ std::string serializeReplay(const ReplayData& replay) {
     root.set("humanSeats", replay.humanSeats);
     root.set("humanHero", replay.humanHero);
     root.set("deckMode", deckModeKey(replay.deckMode));
+    root.set("expansionMask", static_cast<int>(replay.expansionMask));
     root.set("timerMode", static_cast<int>(replay.timerMode));
     root.set("turnTimeMs", replay.turnTimeMs);
 
@@ -143,6 +144,7 @@ bool parseReplay(const std::string& jsonText, ReplayData& out, std::string& erro
     data.humanSeats = root["humanSeats"].asInt32(1) > 0 ? 1 : 0;
     data.humanHero = root["humanHero"].asString();
     data.deckMode = root["deckMode"].isString() ? deckModeFromKey(root["deckMode"].asString()) : DeckMode::Standard;
+    data.expansionMask = static_cast<unsigned>(root["expansionMask"].asInt32(15));
     const int tm = root["timerMode"].asInt32(0);
     data.timerMode = tm == 1 ? TurnTimerMode::Limited : TurnTimerMode::Unlimited;
     data.turnTimeMs = root["turnTimeMs"].asInt32(30000);
@@ -188,6 +190,7 @@ void captureReplayMeta(ReplayData& replay, const Engine& engine) {
     replay.humanSeats = cfg.humanSeats;
     replay.humanHero = cfg.humanHero;
     replay.deckMode = cfg.deckMode;
+    replay.expansionMask = cfg.expansionMask;
     replay.timerMode = cfg.timerMode;
     replay.turnTimeMs = cfg.turnTimeMs;
     replay.seats.clear();
@@ -215,6 +218,10 @@ bool verifyReplaySetup(const ReplayData& replay, const Engine& engine, std::stri
     }
     if (replay.deckMode != engine.config().deckMode) {
         error = "replay deckMode does not match engine";
+        return false;
+    }
+    if (replay.expansionMask != engine.config().expansionMask) {
+        error = "replay expansionMask does not match engine";
         return false;
     }
     if (!replay.seats.empty()) {
@@ -268,6 +275,14 @@ std::string snapshotDigest(const GameSnapshot& s) {
         appendInt(hash, p.alive ? 1 : 0);
         appendInt(hash, p.chained ? 1 : 0);
         appendInt(hash, p.drunk ? 1 : 0);
+        appendInt(hash, p.turnedOver ? 1 : 0);
+        appendInt(hash, static_cast<long long>(p.piles.size()));
+        for (const CardPile& pile : p.piles) {
+            appendString(hash, pile.name);
+            appendInt(hash, pile.faceUp ? 1 : 0);
+            appendInt(hash, static_cast<long long>(pile.cardIds.size()));
+            for (const std::string& label : pile.labels) appendString(hash, label);
+        }
         appendInt(hash, p.handCount);
         for (const Card& c : p.hand) digestCard(hash, c);
         for (const Card& c : p.equips) digestCard(hash, c);
@@ -292,6 +307,7 @@ bool ReplayDriver::begin(const ReplayData& replay, std::string& error) {
     cfg.humanSeats = replay.humanSeats;
     cfg.humanHero = replay.humanHero;
     cfg.deckMode = replay.deckMode;
+    cfg.expansionMask = replay.expansionMask;
     cfg.timerMode = replay.timerMode;
     cfg.turnTimeMs = replay.turnTimeMs;
     for (const ReplaySeat& s : replay.seats) {

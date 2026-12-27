@@ -22,6 +22,18 @@ enum class TriggerEvent : std::uint8_t {
     UseTrick,
     DamageDone,
     EndPhase,
+    // ----- 扩展武将事件 -----
+    BeforeJudgePhase,
+    BeforeDrawPhase,
+    BeforePlayPhase,
+    BeforeDiscardPhase,
+    BecomeTarget,
+    ShanUsed,
+    AfterDamage,
+    ShaDodged,
+    Death,
+    DiscardPhaseEnd,
+    Pindian,
 };
 
 struct TriggerContext {

@@ -166,7 +166,32 @@ Value snapshotJsonValue(const Engine& engine) {
         po.set("alive", p.alive);
         po.set("chained", p.chained);
         po.set("drunk", p.drunk);
+        po.set("turnedOver", p.turnedOver);
         po.set("isCurrent", p.isCurrent);
+        Value piles = Value::array();
+        for (const sgs::CardPile& pile : p.piles) {
+            Value pl = Value::object();
+            pl.set("name", pile.name);
+            pl.set("faceUp", pile.faceUp);
+            pl.set("count", static_cast<int>(pile.cardIds.size() + pile.labels.size()));
+            pl.set("cardIds", intArray(pile.cardIds));
+            pl.set("labels", Value([&pile] {
+                Value arr = Value::array();
+                for (const std::string& label : pile.labels) arr.push(Value(label));
+                return arr;
+            }()));
+            piles.push(std::move(pl));
+        }
+        po.set("piles", std::move(piles));
+        po.set("activeHuashenGeneral", p.activeHuashenGeneral);
+        po.set("activeHuashenGeneralName", p.activeHuashenGeneralName);
+        po.set("activeHuashenSkill", p.activeHuashenSkill);
+        po.set("activeHuashenSkillName", p.activeHuashenSkillName);
+        po.set("usedLimitedSkills", Value([&p] {
+            Value arr = Value::array();
+            for (const std::string& s : p.usedLimitedSkills) arr.push(Value(s));
+            return arr;
+        }()));
         po.set("isLord", p.isLord);
         po.set("attackRange", p.attackRange);
         po.set("skillIds", Value([&p] {
@@ -406,6 +431,18 @@ public:
             if (const Value* v = root.find("players")) cfg.playerCount = v->asInt32(cfg.playerCount);
             if (const Value* v = root.find("humanSeats")) cfg.humanSeats = v->asInt32(cfg.humanSeats);
             if (const Value* v = root.find("humanHero")) cfg.humanHero = v->asString();
+            if (const Value* v = root.find("expansions")) {
+                if (v->isObject()) {
+                    unsigned mask = 0;
+                    if (const Value* w = v->find("wind"); w && w->asBool(true)) mask |= sgs::ExpansionWind;
+                    if (const Value* f = v->find("fire"); f && f->asBool(true)) mask |= sgs::ExpansionFire;
+                    if (const Value* fo = v->find("forest"); fo && fo->asBool(true)) mask |= sgs::ExpansionForest;
+                    if (const Value* mo = v->find("mountain"); mo && mo->asBool(true)) mask |= sgs::ExpansionMountain;
+                    cfg.expansionMask = mask;
+                } else if (v->isNumber()) {
+                    cfg.expansionMask = static_cast<unsigned>(v->asInt32(15)) & 0xFu;
+                }
+            }
             if (const Value* v = root.find("deckMode")) {
                 if (v->isString()) {
                     cfg.deckMode = sgs::deckModeFromKey(v->asString());
@@ -456,6 +493,7 @@ public:
                 return errorJson("场景牌编号必须为整数数组").dump();
             }
             seat.chained = so["chained"].asBool(false);
+            seat.turnedOver = so["turnedOver"].asBool(false);
             setup.seats.push_back(std::move(seat));
         }
         if (!readIntArray(root, "deck", setup.deck)) return errorJson("场景 deck 必须为整数数组").dump();
@@ -589,6 +627,7 @@ public:
             go.set("gender", static_cast<int>(g.gender));
             go.set("genderName", g.gender == sgs::Gender::Female ? "女" : "男");
             go.set("maxHp", g.maxHp);
+            go.set("pack", g.pack);
             Value skills = Value::array();
             for (const std::string& sid : g.skills) {
                 Value so = Value::object();
