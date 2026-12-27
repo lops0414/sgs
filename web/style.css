@@ -353,6 +353,51 @@ button {
   inset: 0;
 }
 
+/* 三边自适应流式座位：左列 + 顶行 + 右列（2~8 人零重叠）
+   - 顶行位于右上角 HUD 安全区之下水平居中；左右列在剩余区域垂直居中
+   - 角色框宽度由 JS 按可用宽高实时计算并写入 --seat-w，任何人数 / 窗口比例都不重叠 */
+.seats {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: clamp(6px, 1vw, 16px);
+  row-gap: clamp(8px, 1.2vh, 16px);
+  padding: clamp(44px, 5.6vh, 58px) clamp(8px, 1.4vw, 20px) clamp(8px, 1.4vh, 16px);
+}
+
+.seat-zone {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.seat-top {
+  grid-column: 2;
+  grid-row: 1;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(8px, 1.2vw, 18px);
+  flex-wrap: nowrap;
+}
+
+.seat-left {
+  grid-column: 1;
+  grid-row: 2;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(8px, 1.4vh, 16px);
+}
+
+.seat-right {
+  grid-column: 3;
+  grid-row: 2;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: clamp(8px, 1.4vh, 16px);
+}
+
 .float-layer {
   pointer-events: none;
   z-index: 12;
@@ -491,16 +536,43 @@ button {
 /* 座位 ------------------------------------------------------------------- */
 
 .seat {
-  position: absolute;
-  left: var(--x, 50%);
-  top: var(--y, 50%);
-  transform: translate3d(-50%, -50%, 0);
-  /* 官方竖版武将牌比例：宽度随视口流式变化，高度由 3 / 4 比例自适应 */
-  width: clamp(115px, 10vw, 148px);
+  position: relative;
+  flex: 0 0 auto;
+  /* 宽度由 JS 依据三边可用空间实时写入（基础上限 148px，6~8 人紧凑上限 124px） */
+  width: var(--seat-w, clamp(115px, 10vw, 148px));
   z-index: 6;
   cursor: default;
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
   will-change: transform;
+}
+
+/* 6~8 人紧凑模式：角色框更窄，内部字号 / 角标同步收敛，保证顶行 3~5 人不重叠 */
+.seats.compact .seat-name {
+  font-size: clamp(11px, 0.95vw, 13px);
+}
+
+.seats.compact .seat-head {
+  gap: 3px;
+  padding-right: 26px;
+}
+
+.seats.compact .kingdom {
+  width: clamp(16px, 1.35vw, 19px);
+  height: clamp(16px, 1.35vw, 19px);
+  font-size: 10px;
+}
+
+.seats.compact .seat-hp-text {
+  font-size: 10px;
+}
+
+.seats.compact .hand-count {
+  padding: 1px 5px 1px 4px;
+}
+
+.seats.compact .seat-role {
+  font-size: 9px;
+  padding: 0 4px;
 }
 
 .seat-card {
@@ -595,7 +667,7 @@ button {
 }
 
 .seat.target-selectable:hover {
-  transform: translate3d(-50%, -50%, 0) scale(1.03);
+  transform: scale(1.03);
 }
 
 .seat.target-selectable .seat-card::after {
@@ -620,12 +692,12 @@ button {
 
 /* 已选目标：金色/红色发光边框 + 轻微放大 + 角标 */
 .seat.target-selected {
-  transform: translate3d(-50%, -50%, 0) scale(1.065);
+  transform: scale(1.065);
   z-index: 9;
 }
 
 .seat.target-selected:hover {
-  transform: translate3d(-50%, -50%, 0) scale(1.065);
+  transform: scale(1.065);
 }
 
 .seat.target-selected .seat-card {
@@ -762,6 +834,40 @@ button {
 .seat-role.loyalist { color: #b8d4f5; border-color: rgba(111, 168, 220, 0.45); background: rgba(40, 70, 110, 0.3); }
 .seat-role.renegade { color: #d3b6ee; border-color: rgba(181, 138, 216, 0.45); background: rgba(80, 50, 110, 0.3); }
 .seat-role.unknown { color: var(--ink-dim); }
+
+/* 身份猜测标记：未知身份的对手右上角可点击按钮，循环 未知 → 忠 → 反 → 内 */
+.seat-role.guess {
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-style: dashed;
+  border-width: 1px;
+  font-family: var(--font-body);
+  font-weight: 700;
+  transition: filter 0.14s ease;
+}
+
+.seat-role.guess:hover {
+  filter: brightness(1.18);
+}
+
+.seat-role.guess.g-unknown { color: var(--ink-dim); border-color: rgba(183, 169, 146, 0.55); background: rgba(16, 12, 9, 0.55); }
+.seat-role.guess.g-loyalist { color: #ffe08a; border-color: rgba(248, 216, 124, 0.9); background: rgba(120, 88, 22, 0.5); }
+.seat-role.guess.g-rebel { color: #9fe6b4; border-color: rgba(118, 214, 152, 0.9); background: rgba(22, 88, 52, 0.52); }
+.seat-role.guess.g-renegade { color: #cdb6f5; border-color: rgba(172, 142, 232, 0.9); background: rgba(62, 42, 112, 0.55); }
+
+.guess-mark {
+  font-style: normal;
+  font-size: 8px;
+  line-height: 1;
+  padding: 1px 2px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+  opacity: 0.9;
+}
 
 .seat-hp {
   display: flex;
@@ -1660,7 +1766,7 @@ button {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .hand {
@@ -1668,15 +1774,20 @@ button {
   align-items: flex-end;
   justify-content: center;
   gap: 0;
-  padding: 20px clamp(4px, 1vw, 12px) 2px;
+  padding: 0 clamp(4px, 1vw, 12px) 2px;
   width: 100%;
   height: 100%;
   /* 绝不横向滚动 / 裁切：超出宽度时由 JS 计算负间距紧凑叠放（--hand-overlap） */
   overflow: visible;
 }
 
+/* 手牌卡片高度拉满底部容器（仅顶部预留 16px：14px 悬停上浮 + 2px 余量），
+   宽度由 5 / 7 比例自动联动，视觉上与装备栏、本人角色框齐高，消除手牌上方黑空 */
 .hand .card {
   z-index: 1;
+  width: auto;
+  height: calc(100% - 16px);
+  aspect-ratio: 5 / 7;
 }
 
 /* 动态紧凑堆叠：每张牌（除第一张）向左收紧 --hand-overlap，全部完整收拢在容器内 */
@@ -1699,6 +1810,19 @@ button {
   box-shadow: 0 12px 20px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(240, 209, 145, 0.75);
 }
 
+/* 不可用手牌：保留原位，灰暗提示不可用（不隐藏、不移除，手牌位置不跳动） */
+.card.card-disabled {
+  filter: grayscale(75%) brightness(0.55);
+  pointer-events: none;
+  cursor: default;
+}
+
+.hand .card.card-disabled:hover {
+  transform: translate3d(0, 0, 0);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
+  z-index: 1;
+}
+
 .hand-empty {
   align-self: center;
   color: var(--ink-faint);
@@ -1710,25 +1834,32 @@ button {
 /* 左下角：独立判定条（悬浮在装备区正上方）+ 纯 4 行装备槽 --------------- */
 
 .self-left {
+  position: relative;
   align-self: stretch;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   align-items: stretch;
-  gap: clamp(4px, 0.7vh, 8px);
   height: 100%;
   min-width: 0;
   min-height: 0;
 }
 
-/* 本人判定区：独立透明条，仅在有延时锦囊时显示徽章，无判定牌整体隐藏 */
+/* 本人判定区：独立无边框悬浮横条，位于装备栏正上方（底部控制区顶边之上 6px，脱离文档流），
+   与装备栏左对齐；无判定牌整体隐藏，绝不压在装备栏边框或混进装备槽 */
 .judge-bar {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 18;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: clamp(4px, 0.5vw, 7px);
-  padding: 0 2px;
+  padding: 0;
   background: transparent;
+  border: none;
+  pointer-events: auto;
 }
 
 .judge-bar .judge-badge {
@@ -1775,6 +1906,7 @@ button {
   flex-direction: row;
   align-items: center;
   gap: 6px;
+  width: 100%;
   min-height: 0;
   padding: 2px 7px;
   border-radius: 7px;
@@ -1782,6 +1914,9 @@ button {
   background: rgba(255, 255, 255, 0.02);
   overflow: hidden;
   min-width: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
 }
 
 .self-equip .slot-label {
@@ -1828,6 +1963,29 @@ button {
 .self-equip.horseMinus.filled { border-color: rgba(108, 192, 138, 0.5); background: linear-gradient(180deg, rgba(28, 60, 44, 0.86), rgba(12, 26, 20, 0.94)); }
 .self-equip.horsePlus.filled .slot-card,
 .self-equip.horseMinus.filled .slot-card { color: #b8e0c6; }
+
+/* 可发动的武器主动/转化技能：点亮武器槽（金色发光 + 手型指针 + Tooltip），点击进入技能流程 */
+.self-equip.weapon.usable {
+  cursor: pointer;
+  border-color: #ffe2a4;
+  background: linear-gradient(180deg, rgba(168, 120, 48, 0.96), rgba(86, 56, 20, 0.96));
+  box-shadow: 0 0 0 1px rgba(255, 226, 164, 0.6), 0 0 14px rgba(240, 184, 84, 0.55), inset 0 1px 0 rgba(255, 244, 214, 0.3);
+}
+
+.self-equip.weapon.usable .slot-label,
+.self-equip.weapon.usable .slot-card {
+  color: #fff0cd;
+}
+
+.self-equip.weapon.usable:hover {
+  filter: brightness(1.12);
+}
+
+.self-equip.weapon.active {
+  border-color: #fff0c8;
+  background: linear-gradient(180deg, rgba(216, 158, 66, 0.98), rgba(124, 80, 30, 0.98));
+  box-shadow: 0 0 0 2px rgba(255, 226, 164, 0.8), 0 0 20px rgba(240, 184, 84, 0.75), inset 0 1px 0 rgba(255, 244, 214, 0.35);
+}
 
 .zone-empty {
   font-size: 11px;
@@ -2342,6 +2500,12 @@ button {
   opacity: 0;
   transform: translate3d(0, 0, 0);
   will-change: transform, opacity;
+}
+
+/* 本人摸牌 / 获得牌：牌背略大并带金色光晕，飞向底部手牌区中心，落位淡出 */
+.fx-card-back.fx-self {
+  border-color: #ffe7b0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6), 0 0 16px rgba(240, 184, 84, 0.65), inset 0 0 0 2px rgba(16, 10, 8, 0.35);
 }
 
 /* 技能 Tooltip ----------------------------------------------------------- */
@@ -3036,10 +3200,6 @@ textarea {
 }
 
 @media (max-width: 860px) {
-  .seat {
-    width: clamp(96px, 15.5vw, 124px);
-  }
-
   .seat-skills {
     display: none;
   }
@@ -3062,6 +3222,25 @@ textarea {
   .dock {
     padding-left: 6px;
     padding-right: 6px;
+  }
+
+  .seats {
+    column-gap: 6px;
+    row-gap: 8px;
+    padding: 36px 6px 8px;
+  }
+
+  .hand .card {
+    height: min(calc(100% - 16px), 126px);
+  }
+
+  .seat-head {
+    gap: 3px;
+    padding-right: 24px;
+  }
+
+  .seats.compact .seat-head {
+    padding-right: 20px;
   }
 
   .dock-grid {
@@ -3253,15 +3432,11 @@ textarea {
     display: none;
   }
 
-  .seat {
-    width: clamp(82px, 20vw, 104px);
-  }
-
   .seat-head {
     padding-right: 0;
   }
 
-  .seat-role {
+  .seat-role:not(.guess) {
     display: none;
   }
 
@@ -3430,10 +3605,6 @@ textarea {
 
   .skill-slot {
     height: 23px;
-  }
-
-  .seat {
-    width: clamp(96px, 8.6vw, 122px);
   }
 
   .seat-card {

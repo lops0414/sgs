@@ -17,6 +17,17 @@ const CATEGORY_KEYS = ['Basic', 'Trick', 'DelayedTrick', 'Weapon', 'Armor', 'Off
 const KINGDOM_CLASS = ['kg-wei', 'kg-shu', 'kg-wu', 'kg-qun'];
 const ROLE_CLASS = { 0: 'lord', 1: 'loyalist', 2: 'rebel', 3: 'renegade' };
 
+// 装备区武器主动 / 转化技能：由左下角武器槽点亮发动，不进入右下角武将技能栏
+const WEAPON_SKILLS = { '丈八蛇矛': 'zhangba' };
+const WEAPON_SKILL_IDS = new Set(Object.values(WEAPON_SKILLS));
+
+// 对手身份猜测循环：0 未知 → 1 忠 → 2 反 → 3 内（仅保存在前端本地，新开局重置）
+const GUESS_ROLES = {
+  1: { cls: 'loyalist', short: '忠', full: '忠臣' },
+  2: { cls: 'rebel', short: '反', full: '反贼' },
+  3: { cls: 'renegade', short: '内', full: '内奸' },
+};
+
 const FEED_CLASS = {
   game_start: 'ev-system',
   game_over: 'ev-system',
@@ -68,6 +79,7 @@ const state = {
   pickerSel: [],
   pickerReqId: '',
   armedSkill: null,
+  guesses: {},
   skillEntries: [],
   eventQueue: [],
   lastEventAt: 0,
@@ -447,8 +459,12 @@ function bindUi() {
   $('btnEndPlay').addEventListener('click', onEndPlay);
   const pickerConfirm = $('btnPickerConfirm');
   if (pickerConfirm) pickerConfirm.addEventListener('click', onPickerConfirm);
-  window.addEventListener('resize', scheduleHandLayout);
+  window.addEventListener('resize', () => {
+    scheduleHandLayout();
+    scheduleSeatLayout();
+  });
   initHandLayoutObserver();
+  initSeatLayoutObserver();
 
   $('skillList').addEventListener('click', (ev) => {
     const btn = ev.target.closest ? ev.target.closest('.skill-slot') : null;
@@ -549,6 +565,7 @@ function startNewGame() {
   state.selectedTargets = [];
   state.arrangeTop = [];
   state.armedSkill = null;
+  state.guesses = {};
   clearFlyLayer();
   clearFeed();
   resetReplayMeta();
@@ -900,21 +917,37 @@ function appendFeed(ev) {
   updateFeedCount();
 }
 
-// 椭圆牌桌只摆放除本人以外的角色：按座次相对本人依次分布在左、上、右侧。
+// 三边自适应流式座位（左列 + 顶行 + 右列）：
+//   2 人(桌上1) 顶1；3 人(桌上2) 顶2；4 人 左1顶1右1；5 人 左1顶2右1；
+//   6 人 左1顶3右1；7 人 左1顶4右1；8 人 左1顶5右1。
 // 本人（rel === 0）固定渲染在底部控制区右下角的角色框内。
+const SEAT_PLANS = {
+  1: { left: 0, top: 1, right: 0 },
+  2: { left: 0, top: 2, right: 0 },
+  3: { left: 1, top: 1, right: 1 },
+  4: { left: 1, top: 2, right: 1 },
+  5: { left: 1, top: 3, right: 1 },
+  6: { left: 1, top: 4, right: 1 },
+  7: { left: 1, top: 5, right: 1 },
+};
+
+function seatPlanFor(others) {
+  const key = Math.max(1, Math.min(7, Number(others) || 1));
+  return SEAT_PLANS[key];
+}
+
+// 其他角色在牌桌上的相对坐标（%）：由实际 DOM 位置反推，供飘字 / 技能播报等浮层定位
 function layoutFor(snap, seat) {
-  const n = snap.playerCount || 1;
-  const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : 0;
-  const rel = ((seat - humanSeat) % n + n) % n;
-  const others = Math.max(1, n - 1);
-  if (rel === 0) return { x: 86, y: 96 };
-  const idx = rel - 1;
-  const angle = others <= 1 ? 90 : 180 - (180 * idx) / (others - 1);
-  const rad = (angle * Math.PI) / 180;
-  // 竖版武将牌较高：收敛纵向椭圆半径，保证顶部座位完整落在牌桌内
-  const rx = n <= 4 ? 37 : 39;
-  const ry = 28;
-  return { x: 50 + rx * Math.cos(rad), y: 48 - ry * Math.sin(rad) };
+  const layer = $('seats');
+  const el = seatElFor(seat);
+  if (!snap || !layer || !el) return { x: 50, y: 28 };
+  const lr = layer.getBoundingClientRect();
+  const sr = el.getBoundingClientRect();
+  if (!lr.width || !lr.height || !sr.width) return { x: 50, y: 28 };
+  return {
+    x: ((sr.left + sr.width / 2 - lr.left) / lr.width) * 100,
+    y: ((sr.top + sr.height / 2 - lr.top) / lr.height) * 100,
+  };
 }
 
 // 查找某座位对应的 DOM（其他角色在牌桌 #seats，本人在右下角 #selfHero）。
@@ -1092,7 +1125,7 @@ function seatAnchor(seat) {
 
 function handAnchor() {
   const r = viewportRect($('hand') || $('handZone'));
-  if (r) return { x: r.left + r.width / 2, y: r.top + r.height * 0.4 };
+  if (r) return { x: r.left + r.width / 2, y: r.top + r.height * 0.5 };
   return { x: window.innerWidth / 2, y: window.innerHeight - 120 };
 }
 
@@ -1126,9 +1159,13 @@ function spawnCardBacks(from, to, count, opts) {
   const stagger = cfg.stagger == null ? 60 : cfg.stagger;
   const spread = cfg.spread == null ? 8 : cfg.spread;
   const fan = cfg.fan == null ? 9 : cfg.fan;
+  const s0 = cfg.scaleFrom == null ? 0.56 : cfg.scaleFrom;
+  const s1 = cfg.scaleTo == null ? 0.64 : cfg.scaleTo;
+  const sEnd = cfg.scaleEnd == null ? 0.48 : cfg.scaleEnd;
+  const lift = cfg.lift == null ? 10 : cfg.lift;
   for (let i = 0; i < n; i += 1) {
     const el = document.createElement('div');
-    el.className = 'fx-card-back';
+    el.className = 'fx-card-back' + (cfg.self ? ' fx-self' : '');
     layer.appendChild(el);
     const bw = el.offsetWidth || 34;
     const bh = el.offsetHeight || 48;
@@ -1141,23 +1178,23 @@ function spawnCardBacks(from, to, count, opts) {
     const y1 = y0 + dy;
     const rotMid = (off * 4).toFixed(1);
     const rotEnd = (off * 6).toFixed(1);
-    el.style.transform = `translate3d(${x0.toFixed(1)}px, ${y0.toFixed(1)}px, 0) scale(0.56)`;
+    el.style.transform = `translate3d(${x0.toFixed(1)}px, ${y0.toFixed(1)}px, 0) scale(${s0})`;
     el.style.opacity = '0';
     const anim = el.animate(
       [
-        { transform: `translate3d(${x0.toFixed(1)}px, ${y0.toFixed(1)}px, 0) scale(0.56)`, opacity: 0 },
+        { transform: `translate3d(${x0.toFixed(1)}px, ${y0.toFixed(1)}px, 0) scale(${s0})`, opacity: 0 },
         {
-          transform: `translate3d(${(x0 + dx * 0.45 + off * fan).toFixed(1)}px, ${(y0 + dy * 0.38 - 10).toFixed(1)}px, 0) scale(1) rotate(${rotMid}deg)`,
+          transform: `translate3d(${(x0 + dx * 0.45 + off * fan).toFixed(1)}px, ${(y0 + dy * 0.38 - lift).toFixed(1)}px, 0) scale(1) rotate(${rotMid}deg)`,
           opacity: 1,
           offset: 0.45,
         },
         {
-          transform: `translate3d(${x1.toFixed(1)}px, ${y1.toFixed(1)}px, 0) scale(0.64) rotate(${rotEnd}deg)`,
+          transform: `translate3d(${x1.toFixed(1)}px, ${y1.toFixed(1)}px, 0) scale(${s1}) rotate(${rotEnd}deg)`,
           opacity: 0.92,
           offset: 0.88,
         },
         {
-          transform: `translate3d(${x1.toFixed(1)}px, ${y1.toFixed(1)}px, 0) scale(0.48) rotate(${rotEnd}deg)`,
+          transform: `translate3d(${x1.toFixed(1)}px, ${y1.toFixed(1)}px, 0) scale(${sEnd}) rotate(${rotEnd}deg)`,
           opacity: 0,
         },
       ],
@@ -1169,8 +1206,20 @@ function spawnCardBacks(from, to, count, opts) {
   }
 }
 
+// 摸牌动画：对手落向角色框，本人落向底部手牌区中心（牌背略大 + 金色光晕 + 最多 4 张错峰）
 function spawnDrawFx(seat, count) {
-  spawnCardBacks(deckAnchor(), receiveAnchor(seat), count, { duration: 440, stagger: 60, spread: 7 });
+  const snap = state.snapshot;
+  const isSelf = Boolean(snap && snap.humanSeat >= 0 && seat === snap.humanSeat);
+  spawnCardBacks(deckAnchor(), receiveAnchor(seat), count, {
+    duration: isSelf ? 500 : 440,
+    stagger: isSelf ? 75 : 60,
+    spread: isSelf ? 10 : 7,
+    self: isSelf,
+    scaleFrom: isSelf ? 0.74 : 0.56,
+    scaleTo: isSelf ? 0.86 : 0.64,
+    scaleEnd: isSelf ? 0.62 : 0.48,
+    lift: isSelf ? 14 : 10,
+  });
 }
 
 function spawnGainFx(ev) {
@@ -1189,7 +1238,17 @@ function spawnGainFx(ev) {
   }
   const count = Math.max(1, Number(ev.value) || (Array.isArray(ev.cardIds) ? ev.cardIds.length : 1) || 1);
   const from = fromSeat >= 0 ? seatAnchor(fromSeat) : centerAnchor();
-  spawnCardBacks(from, receiveAnchor(taker), count, { duration: 460, stagger: 70, spread: 10 });
+  const isSelf = Boolean(snap.humanSeat >= 0 && taker === snap.humanSeat);
+  spawnCardBacks(from, receiveAnchor(taker), count, {
+    duration: isSelf ? 500 : 460,
+    stagger: isSelf ? 80 : 70,
+    spread: isSelf ? 12 : 10,
+    self: isSelf,
+    scaleFrom: isSelf ? 0.74 : 0.56,
+    scaleTo: isSelf ? 0.86 : 0.64,
+    scaleEnd: isSelf ? 0.62 : 0.48,
+    lift: isSelf ? 14 : 10,
+  });
 }
 
 // 把事件里的牌解析为实体卡牌信息（花色点数取实体牌，牌名/类别取生效的虚拟牌）
@@ -1516,11 +1575,39 @@ function renderStatus() {
   phaseEl.textContent = snap.phaseName || '';
 }
 
+// 未知身份的对手右上角为可点击「猜测」按钮；已明置 / 阵亡 / 本人 / 终局显示真实身份且不可修改
+function guessRoleHtml(seat, g) {
+  const info = GUESS_ROLES[g];
+  if (info) {
+    return (
+      `<button type="button" class="seat-role guess g-${info.cls}" data-guess-seat="${seat}"` +
+      ` title="点击切换身份猜测（当前：${info.full}）" aria-label="身份猜测：${info.full}，点击切换">` +
+      `${info.short}<i class="guess-mark" aria-hidden="true">猜</i></button>`
+    );
+  }
+  return (
+    `<button type="button" class="seat-role guess g-unknown" data-guess-seat="${seat}"` +
+    ` title="未知身份 · 点击标记猜测（忠 / 反 / 内）" aria-label="身份未知，点击标记猜测">未知</button>`
+  );
+}
+
 function roleText(p, snap, humanSeat) {
   if (p.roleRevealed || p.seat === humanSeat || !p.alive || snap.finished) {
     return `<span class="seat-role ${ROLE_CLASS[p.role] || ''}">${esc(p.roleName)}</span>`;
   }
-  return '<span class="seat-role unknown">未知</span>';
+  return guessRoleHtml(p.seat, Number(state.guesses[p.seat]) || 0);
+}
+
+function cycleGuess(seat) {
+  const snap = state.snapshot;
+  const p = snap && snap.players ? snap.players[seat] : null;
+  if (!p || !snap || state.replay.active) return;
+  if (seat === snap.humanSeat || !p.alive || p.roleRevealed || snap.finished) return;
+  const next = ((Number(state.guesses[seat]) || 0) + 1) % 4;
+  if (next === 0) delete state.guesses[seat];
+  else state.guesses[seat] = next;
+  const el = document.querySelector(`.seat[data-seat="${seat}"] .seat-role`);
+  if (el) el.outerHTML = guessRoleHtml(seat, next);
 }
 
 // 判定区独立徽章：延时锦囊以圆形小图标（乐 / 兵 / 电）悬浮展示，悬停显示完整花色点数与牌名。
@@ -1839,20 +1926,6 @@ function currentSkillEntries() {
     seen.add(id);
   }
 
-  const zhangbaEquip = (human.equips || []).find((c) => c.typeName === '丈八蛇矛');
-  if (zhangbaEquip && !seen.has('zhangba')) {
-    const meta = skillMeta('zhangba', '丈八蛇矛');
-    entries.push({
-      id: 'zhangba',
-      name: '丈八蛇矛',
-      desc: meta.desc || '你可以将两张手牌当【杀】使用或打出。',
-      kind: 'weapon',
-      usable: false,
-      active: false,
-    });
-    seen.add('zhangba');
-  }
-
   const isHumanPlay = Boolean(
     pend && pend.kind === 'play_action' && pend.player === snap.humanSeat && !state.replay.active && !snap.finished
   );
@@ -1891,7 +1964,8 @@ function currentSkillEntries() {
       if (state.armedSkill && state.armedSkill.skillId === e.id) e.active = true;
     }
   }
-  return entries;
+  // 武器主动 / 转化技能不进入右下角武将技能栏：统一由左下角装备区武器槽点亮发动
+  return entries.filter((e) => e.kind !== 'weapon' && !WEAPON_SKILL_IDS.has(e.id));
 }
 
 function renderSkillBar() {
@@ -1930,60 +2004,144 @@ const EQUIP_SLOTS = [
   { key: 'horseMinus', label: '-1 马', cats: [5] },
 ];
 
-function renderSeats() {
-  const layer = $('seats');
-  const snap = state.snapshot;
-  layer.innerHTML = '';
-  if (!snap) return;
-  const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : -1;
+function seatRelIndex(seat, humanSeat, n) {
+  return ((seat - humanSeat) % n + n) % n;
+}
 
-  for (const p of snap.players) {
-    // 本人固定在底部控制区右下角角色框，椭圆牌桌仅渲染其他角色。
-    if (p.seat === humanSeat) continue;
-    const pos = layoutFor(snap, p.seat);
-    const el = document.createElement('div');
-    el.className = 'seat';
-    el.dataset.seat = String(p.seat);
-    if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current');
-    if (!p.alive) el.classList.add('dead');
-    if (p.alive && p.hp <= 1) el.classList.add('low-hp');
-    const artUrl = generalArtUrl(p.generalId);
-    if (!artUrl) el.classList.add('no-art');
-    el.style.setProperty('--x', `${pos.x.toFixed(2)}%`);
-    el.style.setProperty('--y', `${pos.y.toFixed(2)}%`);
-    el.innerHTML = seatHtml(p, snap, humanSeat);
-    const art = el.querySelector('.seat-art');
-    if (art) {
-      if (artUrl) {
-        art.src = artUrl;
-        art.addEventListener('error', () => {
-          el.classList.add('no-art');
-        });
-      } else {
-        el.classList.add('no-art');
-      }
-    }
-    el.addEventListener('click', (ev) => {
-      if (ev.target && ev.target.closest && ev.target.closest('.skill-chip, .judge-badge')) return;
-      onSeatClick(p.seat);
-    });
-    layer.appendChild(el);
-    // 以牌桌实际可用区域钳制座位中心，确保竖版武将牌（含选中放大）不越出牌桌
-    const tw = layer.clientWidth;
-    const th = layer.clientHeight;
-    if (tw && th) {
-      const hw = el.offsetWidth / 2 + 10;
-      const hh = el.offsetHeight / 2 + 10;
-      const minX = (hw / tw) * 100;
-      const maxX = 100 - minX;
-      const minY = (hh / th) * 100;
-      const maxY = 100 - minY;
-      const sx = Math.min(maxX, Math.max(minX, pos.x));
-      const sy = Math.min(maxY, Math.max(minY, pos.y));
-      el.style.setProperty('--x', `${sx.toFixed(2)}%`);
-      el.style.setProperty('--y', `${sy.toFixed(2)}%`);
+// 依据牌桌可用宽高计算角色框宽度：顶行 3~5 人 + 两侧列永不重叠，且给中央出牌区与 HUD 留白
+function computeSeatWidth(others) {
+  const layer = $('seats');
+  if (!layer) return 0;
+  const plan = seatPlanFor(others);
+  const W = layer.clientWidth;
+  const H = layer.clientHeight;
+  if (!W || !H) return 0;
+  const cs = getComputedStyle(layer);
+  const padL = parseFloat(cs.paddingLeft) || 0;
+  const padR = parseFloat(cs.paddingRight) || 0;
+  const padT = parseFloat(cs.paddingTop) || 0;
+  const padB = parseFloat(cs.paddingBottom) || 0;
+  const colGap = parseFloat(cs.columnGap) || 0;
+  const rowGap = parseFloat(cs.rowGap) || 0;
+  const vw = window.innerWidth || 1440;
+  const compact = others >= 5;
+  // 基础上限与需求一致：一至五人 clamp(115px, 10vw, 148px)；六至八人 clamp(92px, 8.2vw, 124px)
+  const cssCap = compact
+    ? Math.min(124, Math.max(92, vw * 0.082))
+    : Math.min(148, Math.max(115, vw * 0.1));
+  const sideCols = (plan.left ? 1 : 0) + (plan.right ? 1 : 0);
+  const topCount = Math.max(1, plan.top || 1);
+  const topGap = Math.max(8, Math.min(18, vw * 0.012));
+  const availW = W - padL - padR - sideCols * colGap;
+  const fitW = (availW - (topCount - 1) * topGap) / (topCount + sideCols);
+  const availH = H - padT - padB;
+  // 顶行高度（3/4 比例）+ 下方阶段胶囊不超过可用高度的 46%，给中央出牌区留白
+  const topMaxH = Math.max(96, availH * 0.46);
+  const fitH = topMaxH / (4 / 3);
+  const sideMaxH = Math.max(96, availH - topMaxH - rowGap - 24);
+  const fitHSide = sideMaxH / (4 / 3);
+  const w = Math.max(44, Math.min(cssCap, fitW, fitH, fitHSide));
+  return Math.floor(w * 10) / 10;
+}
+
+function applySeatSizing(others) {
+  const layer = $('seats');
+  if (!layer) return;
+  const w = computeSeatWidth(others);
+  if (w > 0) layer.style.setProperty('--seat-w', `${w}px`);
+  layer.classList.toggle('compact', others >= 5);
+}
+
+let seatLayoutRaf = 0;
+let seatResizeObserver = null;
+
+function scheduleSeatLayout() {
+  if (seatLayoutRaf) return;
+  seatLayoutRaf = requestAnimationFrame(() => {
+    seatLayoutRaf = 0;
+    const snap = state.snapshot;
+    if (!snap) return;
+    const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : -1;
+    const total = snap.playerCount || (snap.players ? snap.players.length : 0) || 1;
+    applySeatSizing(Math.max(0, total - (humanSeat >= 0 ? 1 : 0)));
+  });
+}
+
+function initSeatLayoutObserver() {
+  const host = $('seats');
+  if (!host || seatResizeObserver || typeof ResizeObserver !== 'function') return;
+  seatResizeObserver = new ResizeObserver(() => scheduleSeatLayout());
+  seatResizeObserver.observe(host);
+}
+
+function createSeatEl(p, snap, humanSeat) {
+  const el = document.createElement('div');
+  el.className = 'seat';
+  el.dataset.seat = String(p.seat);
+  if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current');
+  if (!p.alive) el.classList.add('dead');
+  if (p.alive && p.hp <= 1) el.classList.add('low-hp');
+  const artUrl = generalArtUrl(p.generalId);
+  if (!artUrl) el.classList.add('no-art');
+  el.innerHTML = seatHtml(p, snap, humanSeat);
+  const art = el.querySelector('.seat-art');
+  if (art) {
+    if (artUrl) {
+      art.src = artUrl;
+      art.addEventListener('error', () => el.classList.add('no-art'));
+    } else {
+      el.classList.add('no-art');
     }
   }
+  el.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (t && t.closest) {
+      // 身份猜测按钮优先：切换猜测，不触发目标选择
+      if (t.closest('.seat-role.guess')) {
+        ev.stopPropagation();
+        cycleGuess(p.seat);
+        return;
+      }
+      if (t.closest('.skill-chip, .judge-badge')) return;
+    }
+    onSeatClick(p.seat);
+  });
+  return el;
+}
+
+function renderSeats() {
+  const layer = $('seats');
+  const topZone = $('seatTop');
+  const leftZone = $('seatLeft');
+  const rightZone = $('seatRight');
+  if (!layer || !topZone || !leftZone || !rightZone) return;
+  topZone.innerHTML = '';
+  leftZone.innerHTML = '';
+  rightZone.innerHTML = '';
+  const snap = state.snapshot;
+  if (!snap) {
+    layer.style.removeProperty('--seat-w');
+    layer.classList.remove('compact');
+    return;
+  }
+  const humanSeat = snap.humanSeat >= 0 ? snap.humanSeat : -1;
+  const n = snap.playerCount || (snap.players ? snap.players.length : 0) || 1;
+  // 其他角色按相对座次（本人下家起顺时针绕桌）排序，再按 左 / 顶 / 右 三边流式分区
+  const others = (snap.players || [])
+    .filter((p) => p && p.seat !== humanSeat)
+    .sort((a, b) => seatRelIndex(a.seat, humanSeat, n) - seatRelIndex(b.seat, humanSeat, n));
+  const plan = seatPlanFor(others.length);
+  const leftList = plan.left ? others.slice(0, plan.left) : [];
+  const rightList = plan.right ? others.slice(others.length - plan.right) : [];
+  const topList = others.slice(plan.left, others.length - plan.right);
+  const place = (list, zone) => {
+    for (const p of list) zone.appendChild(createSeatEl(p, snap, humanSeat));
+  };
+  place(leftList, leftZone);
+  place(topList, topZone);
+  place(rightList, rightZone);
+  applySeatSizing(others.length);
+  scheduleSeatLayout();
   syncSeatTargets();
 }
 
@@ -2012,14 +2170,36 @@ function renderSelfZone() {
       return `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`;
     }
     const label = `${card.typeName || ''} ${card.suitSymbol || ''}${card.rankName || ''}`.trim();
-    return (
-      `<div class="self-equip filled ${slot.key}" title="${esc(card.label || label)}">` +
+    const inner =
       `<span class="slot-label">${slot.label}</span>` +
       `<span class="slot-card">${esc(card.typeName || '')}</span>` +
-      `<span class="slot-meta">${esc(card.suitSymbol || '')}${esc(card.rankName || '')}</span>` +
-      `</div>`
-    );
+      `<span class="slot-meta">${esc(card.suitSymbol || '')}${esc(card.rankName || '')}</span>`;
+    if (slot.key === 'weapon') {
+      const info = weaponSkillInfo(card);
+      if (info) {
+        const cls = `self-equip filled weapon${info.usable ? ' usable' : ''}${info.active ? ' active' : ''}`;
+        const stateText = info.active
+          ? '已选中 · 请选择手牌与目标后点击【确认】，再次点击武器槽或【取消】退出'
+          : info.usable
+            ? '可发动 · 点击武器槽发动技能'
+            : '当前不可发动 / 非当前时机';
+        return (
+          `<button type="button" class="${cls}" data-weapon-skill="${esc(info.id)}"` +
+          ` data-tip-title="${esc(card.typeName || '武器')}" data-tip-desc="${esc(info.desc || '')}"` +
+          ` data-tip-state="${esc(stateText)}" data-tip-state-locked="${info.usable ? '0' : '1'}"` +
+          ` aria-pressed="${info.active ? 'true' : 'false'}" title="${esc(card.label || label)}">${inner}</button>`
+        );
+      }
+    }
+    return `<div class="self-equip filled ${slot.key}" title="${esc(card.label || label)}">${inner}</div>`;
   }).join('');
+  // 武器槽点击：进入武器技能交互流程（再次点击或点取消退出）
+  equipsEl.querySelectorAll('[data-weapon-skill]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onWeaponSlotClick(btn.dataset.weaponSkill || '');
+    });
+  });
   // 判定区完全独立于装备区：有延时锦囊时显示独立图标徽章，无判定牌时整体隐藏。
   if (judgeEl) {
     const judges = p.judgeZone || [];
@@ -2197,27 +2377,51 @@ function isHumanPending() {
   return Boolean(snap && pend && !state.replay.active && snap.humanSeat >= 0 && pend.player === snap.humanSeat);
 }
 
+// 手牌区永远按固定顺序渲染本人完整手牌（selfPlayer.visible_hand）：任何响应阶段都不隐藏、
+// 不移除其余手牌，避免手牌跳动丢失位置感；不满足当前请求条件的牌仅变灰（.card-disabled）。
 function handDisplay() {
   const pend = state.pending;
   const snap = state.snapshot;
   const hand = humanHand();
-  if (state.replay.active || !snap) return { cards: [], mode: 'empty' };
-  if (!pend) return { cards: hand, mode: 'view' };
-  // 其他座位（AI）的请求期间：只读展示自己的手牌，不暴露待响应牌。
-  if (!isHumanPending()) return { cards: hand, mode: 'view' };
-  if (pend.kind === 'play_action') return { cards: hand, mode: 'play' };
+  if (state.replay.active || !snap) return { cards: [], mode: 'empty', allowed: null, interactive: false };
+  const base = { cards: hand, allowed: null, interactive: false };
+  if (!pend || !isHumanPending()) return { ...base, mode: 'view' };
+  if (pend.kind === 'play_action') return { ...base, mode: 'play', interactive: true };
   if (pend.kind === 'ask_card') {
     const maxCards = Math.max(1, Number(pend.maxCards) || 1);
-    // 丈八蛇矛等允许把两张手牌当【杀】打出：展示全部手牌供任意组合。
-    return { cards: maxCards > 1 ? hand : pend.cards || [], mode: 'ask_card' };
+    // 单张响应（杀/闪/桃/无懈等）仅候选牌可用；丈八蛇矛等允许两张组合时全部手牌可选
+    const allowed = maxCards > 1 ? null : new Set((pend.cards || []).map((c) => c.id));
+    return { ...base, mode: 'ask_card', allowed, interactive: true };
   }
-  if (pend.kind === 'ask_wuxie') return { cards: pend.cards || [], mode: 'ask_wuxie' };
+  if (pend.kind === 'ask_wuxie') {
+    return { ...base, mode: 'ask_wuxie', allowed: new Set((pend.cards || []).map((c) => c.id)), interactive: true };
+  }
   if (pend.kind === 'choose_cards' || pend.kind === 'discard' || pend.kind === 'arrange_top') {
-    // 五谷丰登选牌 / 观星排序：由牌桌中央的实体卡牌浮层处理，底部照常展示自己的手牌
-    if (pickerSpec(pend)) return { cards: hand, mode: 'view' };
-    return { cards: pend.cards || [], mode: pend.kind };
+    // 五谷丰登选牌 / 观星排序由牌桌中央实体卡牌浮层处理，底部照常完整展示手牌（静默）
+    if (pickerSpec(pend)) return { ...base, mode: 'view' };
+    if (pend.kind === 'discard') return { ...base, mode: 'discard', interactive: true };
+    return { ...base, mode: pend.kind, allowed: new Set((pend.cards || []).map((c) => c.id)), interactive: true };
   }
-  return { cards: hand, mode: 'view' };
+  return { ...base, mode: 'view' };
+}
+
+function handCardState(cardId, display) {
+  if (!display || !display.interactive) return { playable: false, disabled: false };
+  if (display.mode === 'play') {
+    const armed = state.armedSkill;
+    if (armed) {
+      const ok = skillCardCheck(armed).allowed.has(cardId);
+      return { playable: ok, disabled: !ok };
+    }
+    const ok = playableSets().playableCards.has(cardId);
+    return { playable: ok, disabled: !ok };
+  }
+  if (display.mode === 'discard') return { playable: true, disabled: false };
+  if (display.allowed) {
+    const ok = display.allowed.has(cardId);
+    return { playable: ok, disabled: !ok };
+  }
+  return { playable: true, disabled: false };
 }
 
 function playableSets() {
@@ -2295,47 +2499,38 @@ function renderHand() {
   const handEl = $('hand');
   handEl.innerHTML = '';
   const display = handDisplay();
-  handEl.classList.toggle('readonly', display.mode === 'view' || display.mode === 'empty');
 
   if (!display.cards.length) {
+    handEl.classList.toggle('readonly', display.mode === 'view' || display.mode === 'empty');
     const empty = document.createElement('div');
     empty.className = 'hand-empty';
     if (state.replay.active) empty.textContent = '回放模式：手牌由录像重放驱动';
     else if (!state.snapshot) empty.textContent = '尚未开局';
-    else if (display.mode === 'play' || display.mode === 'view') empty.textContent = '没有手牌';
-    else empty.textContent = '请从上方提示中选择';
+    else empty.textContent = '没有手牌';
     handEl.appendChild(empty);
     handEl.style.setProperty('--hand-overlap', '0px');
     handEl.classList.remove('stacked');
     return;
   }
 
-  const { playableCards } = playableSets();
-  const interactive = ['play', 'ask_card', 'ask_wuxie', 'choose_cards', 'discard', 'arrange_top'].includes(display.mode);
-  const armed = display.mode === 'play' ? state.armedSkill : null;
-  const armedCheck = armed ? skillCardCheck(armed) : null;
+  let enabledCount = 0;
+  for (const card of display.cards) {
+    if (display.interactive && !handCardState(card.id, display).disabled) enabledCount += 1;
+  }
+  // 非本人操作回合 / 无任何可用牌（如响应时手里没有对应牌）：整排静默展示，不高亮不可点
+  const readonly = display.mode === 'view' || display.mode === 'empty' || !enabledCount;
+  handEl.classList.toggle('readonly', readonly);
 
   for (const card of display.cards) {
     const selected = state.selectedCards.includes(card.id);
     const orderIdx = display.mode === 'arrange_top' ? state.arrangeTop.indexOf(card.id) + 1 : 0;
-    let playable = false;
-    let disabled = false;
-    if (display.mode === 'play') {
-      if (armed) {
-        playable = armedCheck.allowed.has(card.id);
-        disabled = !playable;
-      } else {
-        playable = playableCards.has(card.id);
-      }
-    }
-    const el = makeCardEl(card, { selected, playable, orderIndex: orderIdx, readonly: !interactive });
-    if (disabled && !selected) el.classList.add('disabled');
+    const st = handCardState(card.id, display);
+    const el = makeCardEl(card, { selected, playable: st.playable && !st.disabled, orderIndex: orderIdx, readonly });
+    if (st.disabled && !selected) el.classList.add('card-disabled');
     el.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    if (interactive) {
-      el.addEventListener('click', () => onCardClick(card.id, display.mode));
-    } else {
-      el.tabIndex = -1;
-    }
+    // 始终绑定点击：技能/响应/弃牌等状态切换只同步类名而不重建手牌，避免状态变化后按钮失效
+    el.addEventListener('click', () => onCardClick(card.id, handDisplay().mode));
+    if (!(display.interactive && (!st.disabled || selected))) el.tabIndex = -1;
     handEl.appendChild(el);
   }
   // 立即按容器宽度计算紧凑叠放，并在下一帧尺寸稳定后复核
@@ -2345,25 +2540,20 @@ function renderHand() {
 
 function syncHandStates() {
   const display = handDisplay();
-  const { playableCards } = playableSets();
-  const armed = display.mode === 'play' ? state.armedSkill : null;
-  const armedCheck = armed ? skillCardCheck(armed) : null;
+  const handEl = $('hand');
+  let enabledCount = 0;
+  for (const card of display.cards) {
+    if (display.interactive && !handCardState(card.id, display).disabled) enabledCount += 1;
+  }
+  const readonly = display.mode === 'view' || display.mode === 'empty' || !enabledCount;
+  if (handEl) handEl.classList.toggle('readonly', readonly);
   document.querySelectorAll('#hand .card').forEach((el) => {
     const id = Number(el.dataset.id);
     const selected = state.selectedCards.includes(id);
-    let playable = false;
-    let disabled = false;
-    if (display.mode === 'play') {
-      if (armed) {
-        playable = armedCheck.allowed.has(id);
-        disabled = !playable;
-      } else {
-        playable = playableCards.has(id);
-      }
-    }
+    const st = handCardState(id, display);
     el.classList.toggle('selected', selected);
-    el.classList.toggle('playable', playable && !selected);
-    el.classList.toggle('disabled', disabled && !selected);
+    el.classList.toggle('playable', st.playable && !st.disabled && !selected);
+    el.classList.toggle('card-disabled', st.disabled && !selected);
     el.setAttribute('aria-pressed', selected ? 'true' : 'false');
   });
 }
@@ -2410,7 +2600,7 @@ function renderPrompt() {
   if (pend.kind === 'play_action' && isHuman) {
     extra = state.armedSkill
       ? `已选择【${state.armedSkill.skillName || skillShortName(state.armedSkill)}】：完成选牌/目标后点击【确认】。`
-      : '点击手牌或右下角技能按钮，再在牌桌或本人角色框点选目标，最后点击【确认】。';
+      : '点击手牌、右下角技能按钮或左下角武器槽，再在牌桌或本人角色框点选目标，最后点击【确认】。';
   }
   if (pend.kind === 'choose_target' && isHuman) {
     extra = '在牌桌或其他角色、本人角色框上点击目标，再次点击可取消，选好后点击【确认】。';
@@ -2448,6 +2638,7 @@ function clearSelection() {
 
 function syncSelectionUi() {
   renderSkillBar();
+  renderSelfZone();
   syncHandStates();
   syncSeatTargets();
   renderActions();
@@ -3010,22 +3201,16 @@ function onSkillClick(skill) {
   syncSelectionUi();
 }
 
-function onViewAsSkillClick(entry) {
-  const pend = state.pending;
-  if (!pend || pend.kind !== 'play_action' || state.replay.active) return;
-  if (state.armedSkill && state.armedSkill.conversion && state.armedSkill.skillId === entry.id) {
-    clearSelection();
-    return;
-  }
+function armViewAsSkill(id, name, desc, actions) {
   const eligible = [];
-  for (const a of entry.actions || []) {
-    for (const id of a.cardIds || []) {
-      if (!eligible.includes(id)) eligible.push(id);
+  for (const a of actions || []) {
+    for (const cid of a.cardIds || []) {
+      if (!eligible.includes(cid)) eligible.push(cid);
     }
   }
   state.armedSkill = {
-    skillId: entry.id,
-    skillName: entry.name,
+    skillId: id,
+    skillName: name,
     conversion: true,
     cardIds: eligible,
     minCards: 1,
@@ -3033,8 +3218,8 @@ function onViewAsSkillClick(entry) {
     targetIds: [],
     minTargets: 0,
     maxTargets: 0,
-    label: entry.desc || '',
-    actions: entry.actions || [],
+    label: desc || '',
+    actions: actions || [],
     type: 'play_card',
   };
   state.selectedCards = [];
@@ -3043,9 +3228,84 @@ function onViewAsSkillClick(entry) {
   syncSelectionUi();
 }
 
+function onViewAsSkillClick(entry) {
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action' || state.replay.active) return;
+  if (state.armedSkill && state.armedSkill.conversion && state.armedSkill.skillId === entry.id) {
+    clearSelection();
+    return;
+  }
+  armViewAsSkill(entry.id, entry.name, entry.desc, entry.actions);
+}
+
+// 装备区武器主动 / 转化技能信息：是否可发动 / 是否已进入待选状态
+function weaponSkillInfo(card) {
+  const name = card ? card.typeName : '';
+  const sid = WEAPON_SKILLS[name];
+  if (!sid) return null;
+  const snap = state.snapshot;
+  const pend = state.pending;
+  const meta = skillMeta(sid, name);
+  const info = {
+    id: sid,
+    name,
+    desc: meta.desc || '你可以将两张手牌当【杀】使用或打出。',
+    usable: false,
+    active: Boolean(state.armedSkill && state.armedSkill.skillId === sid),
+    option: null,
+    actions: [],
+  };
+  const isHumanPlay = Boolean(
+    snap && pend && pend.kind === 'play_action' && pend.player === snap.humanSeat && !state.replay.active && !snap.finished
+  );
+  if (!isHumanPlay) return info;
+  const option = (pend.skills || []).find((s) => s.skillId === sid);
+  if (option) {
+    info.usable = true;
+    info.option = option;
+    return info;
+  }
+  const actions = (pend.actions || []).filter((a) => a.skillId === sid);
+  if (actions.length) {
+    info.usable = true;
+    info.actions = actions;
+  }
+  return info;
+}
+
+// 点击左下角装备区武器槽：进入武器技能交互流程；再次点击或点【取消】退出
+function onWeaponSlotClick(skillId) {
+  const pend = state.pending;
+  if (!pend || pend.kind !== 'play_action' || state.replay.active) return;
+  const snap = state.snapshot;
+  if (!snap || snap.humanSeat < 0 || pend.player !== snap.humanSeat || snap.finished) return;
+  if (state.armedSkill && state.armedSkill.skillId === skillId) {
+    clearSelection();
+    return;
+  }
+  const human = snap.players && snap.players[snap.humanSeat];
+  const weaponCard = human ? (human.equips || []).find((c) => WEAPON_SKILLS[c.typeName] === skillId) : null;
+  const weaponName = (weaponCard && weaponCard.typeName) || skillMeta(skillId, skillId).name || skillId;
+  const option = (pend.skills || []).find((s) => s.skillId === skillId);
+  if (option) {
+    // 武器主动技能选项：用装备牌名覆盖引擎技能 id（如 zhangba → 丈八蛇矛），提示文案统一显示中文武器名
+    state.armedSkill = { ...option, skillName: weaponName, conversion: false };
+    state.selectedCards = [];
+    state.selectedTargets = [];
+    state.arrangeTop = [];
+    syncSelectionUi();
+    return;
+  }
+  const actions = (pend.actions || []).filter((a) => a.skillId === skillId);
+  if (!actions.length) return;
+  const meta = skillMeta(skillId, weaponName);
+  armViewAsSkill(skillId, weaponName, meta.desc || '', actions);
+}
+
 function onCardClick(cardId, mode) {
   const pend = state.pending;
   if (!pend || !isHumanPending()) return;
+  if (handCardState(cardId, handDisplay()).disabled) return;
 
   switch (mode) {
     case 'play': {

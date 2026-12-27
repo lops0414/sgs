@@ -51,7 +51,12 @@
               </div>
             </div>
 
-            <div class="seats" id="seats"></div>
+            <!-- 三边自适应流式座位：左列 + 顶行 + 右列，2~8 人零重叠（避开右上角 HUD） -->
+            <div class="seats" id="seats">
+              <div class="seat-zone seat-left" id="seatLeft"></div>
+              <div class="seat-zone seat-top" id="seatTop"></div>
+              <div class="seat-zone seat-right" id="seatRight"></div>
+            </div>
             <div class="float-layer" id="floatLayer"></div>
 
             <!-- 牌桌中央：纯动画展示区（事件横幅 / 实体卡牌队列 / 展示牌行均居中悬浮，不占布局） -->
