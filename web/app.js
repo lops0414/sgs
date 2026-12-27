@@ -9,14 +9,14 @@
 //     transform / opacity，配合 CSS 合成层保持 60fps。
 // ============================================================================
 
-import { generalArtUrl, cardArtUrl } from './asset_map.js';
+import { generalArtUrl, cardArtUrl, cardBackUrl } from './asset_map.js';
 
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261227-equip';
+const ASSET_VERSION = '20261227-hud';
 
-const CATEGORY_KEYS = ['Basic', 'Trick', 'DelayedTrick', 'Weapon', 'Armor', 'OffensiveHorse', 'DefensiveHorse'];
+const CATEGORY_KEYS = ['Basic', 'Trick', 'DelayedTrick', 'Weapon', 'Armor', 'OffensiveHorse', 'DefensiveHorse', 'Treasure'];
 const KINGDOM_CLASS = ['kg-wei', 'kg-shu', 'kg-wu', 'kg-qun'];
 const ROLE_CLASS = { 0: 'lord', 1: 'loyalist', 2: 'rebel', 3: 'renegade' };
 
@@ -516,7 +516,7 @@ function bindUi() {
         return;
       }
     }
-    if (state.feedOpen && !window.matchMedia('(min-width: 1024px)').matches) {
+    if (state.feedOpen && !isDesktopFeedLayout()) {
       setFeedOpen(false);
     }
   });
@@ -799,12 +799,18 @@ function setFeedOpen(open) {
   applyFeedLayout();
 }
 
+// 桌面宽屏判定与 CSS 的桌面 @media (min-width: 1025px) and (min-height: 600px) 完全一致；
+// 其余（横屏矮宽屏 / 竖屏窄高屏 / 平板）战报一律默认折叠为抽屉。
+function isDesktopFeedLayout() {
+  return window.matchMedia('(min-width: 1025px) and (min-height: 600px)').matches;
+}
+
 function initFeedLayout() {
-  const mq = window.matchMedia('(min-width: 1024px)');
-  state.feedOpen = mq.matches;
+  const mq = window.matchMedia('(min-width: 1025px) and (min-height: 600px)');
+  state.feedOpen = isDesktopFeedLayout();
   applyFeedLayout();
   const onChange = () => {
-    state.feedOpen = mq.matches;
+    state.feedOpen = isDesktopFeedLayout();
     applyFeedLayout();
   };
   if (mq.addEventListener) mq.addEventListener('change', onChange);
@@ -815,7 +821,7 @@ function applyFeedLayout() {
   const ws = $('workspace');
   const btn = $('btnToggleFeed');
   if (!ws || !btn) return;
-  const desktop = window.matchMedia('(min-width: 1024px)').matches;
+  const desktop = isDesktopFeedLayout();
   if (desktop) {
     ws.classList.toggle('feed-collapsed', !state.feedOpen);
     ws.classList.remove('feed-open');
@@ -1176,6 +1182,28 @@ function centerAnchor() {
 }
 
 // 通用牌背飞行（摸牌 / 获得牌）：挂在顶层 #fxLayer，仅动画 transform / opacity
+
+// 统一背面牌构造：所有暗置牌 / 飞行牌背都复用 .sgs-card.card-back + 100% 铺满的 card-back-img。
+// caption 仅作为底部半透明渐变条叠在卡背底部（不套内层黑框、不缩成小卡背）。
+function makeCardBackEl(tagName, extraClass, caption) {
+  const face = document.createElement(tagName || 'span');
+  face.className = `sgs-card card-back${extraClass ? ` ${extraClass}` : ''}`;
+  const img = document.createElement('img');
+  img.className = 'card-back-img';
+  img.src = cardBackUrl();
+  img.alt = '';
+  img.draggable = false;
+  img.setAttribute('aria-hidden', 'true');
+  face.appendChild(img);
+  if (caption) {
+    const cap = document.createElement('span');
+    cap.className = 'picker-caption card-back-caption';
+    cap.textContent = caption;
+    face.appendChild(cap);
+  }
+  return face;
+}
+
 function spawnCardBacks(from, to, count, opts) {
   const layer = $('fxLayer');
   if (!layer || !from || !to) return;
@@ -1190,8 +1218,7 @@ function spawnCardBacks(from, to, count, opts) {
   const sEnd = cfg.scaleEnd == null ? 0.48 : cfg.scaleEnd;
   const lift = cfg.lift == null ? 10 : cfg.lift;
   for (let i = 0; i < n; i += 1) {
-    const el = document.createElement('div');
-    el.className = 'fx-card-back' + (cfg.self ? ' fx-self' : '');
+    const el = makeCardBackEl('div', 'fx-card-back' + (cfg.self ? ' fx-self' : ''));
     layer.appendChild(el);
     const bw = el.offsetWidth || 34;
     const bh = el.offsetHeight || 48;
@@ -2340,6 +2367,18 @@ const EQUIP_SLOTS = [
   { key: 'horsePlus', label: '+1 马', cats: [6] },
   { key: 'horseMinus', label: '-1 马', cats: [5] },
 ];
+// 官方布局预留宝物槽（木牛流马等扩展牌）：检测到宝物牌时在 4 栏基础上追加第 5 行，
+// CSS .equip-has-treasure 自动把第 3 栏切换为 1fr 1fr【+1马 | -1马】左右均分、第 4 栏为通栏【宝物】。
+const TREASURE_SLOT = { key: 'treasure', label: '宝物', cats: [7] };
+
+function isTreasureCard(card) {
+  if (!card) return false;
+  return Number(card.category) === 7 || card.typeName === '木牛流马' || card.typeName === '宝物';
+}
+
+function activeEquipSlots(equips) {
+  return (equips || []).some(isTreasureCard) ? [...EQUIP_SLOTS, TREASURE_SLOT] : EQUIP_SLOTS;
+}
 
 function seatRelIndex(seat, humanSeat, n) {
   return ((seat - humanSeat) % n + n) % n;
@@ -2382,9 +2421,10 @@ function seatLayoutMetrics(others) {
   const rowGap = parseFloat(cs.rowGap) || 0;
   const vw = window.innerWidth || 1440;
   const compact = others >= 5;
-  const cssCap = compact
-    ? Math.min(124, Math.max(92, vw * 0.082))
-    : Math.min(148, Math.max(115, vw * 0.1));
+  // 角色框宽度上限统一读取 :root --seat-w（桌面 / 横屏 / 竖屏由 CSS 变量下发），
+  // JS 仅按可用空间收缩以避免多人或窄屏重叠，不再自行硬编码像素上限。
+  const seatCapVar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--seat-w'));
+  const cssCap = Number.isFinite(seatCapVar) && seatCapVar > 0 ? seatCapVar : (compact ? 124 : 148);
   const sideCols = (plan.left ? 1 : 0) + (plan.right ? 1 : 0);
   const topCount = Math.max(1, plan.top || 1);
   const topZone = $('seatTop');
@@ -2407,13 +2447,8 @@ function seatLayoutMetrics(others) {
     const w = Math.max(44, Math.min(cssCap, fitW, fitTopW, fitHW));
     return Math.floor(w * 10) / 10;
   };
-  const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 700px)').matches;
-  if (narrow) {
-    // 窄屏：CSS 已把四边边距统一抬到紧凑 HUD 下方；顶行横跨整个内容宽度并严格居中于牌桌中轴线
-    const topW = Math.floor(Math.min(760, contentW));
-    const w = solveW(padL, topW, H - padT - padB);
-    return { w, mode: 'stacked', edgeGap: null, topW };
-  }
+  // 窄屏同样走 HUD 安全区测算：顶行放不下时自动把四边边距统一抬到 HUD 下沿之下，
+  // 避免竖屏下顶行角色与右上角 HUD 重叠。
   const hud = hudMetrics();
   const desiredTopW = Math.min(760, contentW * 0.86);
   if (hud) {
@@ -2611,9 +2646,12 @@ function renderSelfZone() {
   const p = snap && snap.humanSeat >= 0 ? snap.players[snap.humanSeat] : null;
   if (!p) {
     equipSlotEls.clear();
+    equipsEl.classList.remove('equip-has-treasure');
+    const zoneEl = $('selfZone');
+    if (zoneEl) zoneEl.classList.remove('equip-has-treasure');
     equipsEl.innerHTML = EQUIP_SLOTS.map(
       (slot) =>
-        `<div class="self-equip empty"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`
+        `<div class="self-equip empty" data-slot-key="${slot.key}"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`
     ).join('');
     if (judgeEl) {
       judgeEl.innerHTML = '';
@@ -2622,7 +2660,12 @@ function renderSelfZone() {
     return;
   }
   const equips = p.equips || [];
-  EQUIP_SLOTS.forEach((slot, idx) => {
+  const slots = activeEquipSlots(equips);
+  const hasTreasure = slots.length > EQUIP_SLOTS.length;
+  equipsEl.classList.toggle('equip-has-treasure', hasTreasure);
+  const zoneEl = $('selfZone');
+  if (zoneEl) zoneEl.classList.toggle('equip-has-treasure', hasTreasure);
+  slots.forEach((slot, idx) => {
     const card = equips.find((c) => slot.cats.includes(Number(c.category))) || null;
     const info = card && slot.key === 'weapon' ? weaponSkillInfo(card) : null;
     const sig = `${card ? card.id : 'empty'}|${info ? `${info.usable ? 'u' : '-'}${info.active ? 'a' : '-'}` : ''}`;
@@ -2678,12 +2721,12 @@ function renderSelfZone() {
     if (at !== entry.el) equipsEl.insertBefore(entry.el, at || null);
   });
   for (const [key, entry] of Array.from(equipSlotEls.entries())) {
-    if (EQUIP_SLOTS.some((s) => s.key === key)) continue;
+    if (slots.some((s) => s.key === key)) continue;
     entry.el.remove();
     equipSlotEls.delete(key);
   }
-  // 只保留当前 4 个槽位节点（keepEls），任何历史残留 / 重复节点一律移除，
-  // 确保每个装备类别永远只有一行，不会出现 5 行或重复的 +1 马槽。
+  // 只保留当前槽位节点（keepEls：默认 4 个，含宝物时为 5 个），任何历史残留 / 重复节点一律移除，
+  // 确保每个装备类别永远只有一行，不会出现重复槽位。
   const keepEls = new Set();
   for (const entry of equipSlotEls.values()) keepEls.add(entry.el);
   for (const child of Array.from(equipsEl.children)) {
@@ -2968,9 +3011,9 @@ function applyEquipSlotStates() {
   const pend = state.pending;
   // 无懈可击等纯手牌响应：装备槽整体压暗，明确不可选。
   const handOnlyPick = Boolean(pend && pend.kind === 'ask_wuxie' && isHumanPending());
-  for (const slot of EQUIP_SLOTS) {
-    const entry = equipSlotEls.get(slot.key);
-    if (!entry) continue;
+  for (const [slotKey, entry] of equipSlotEls.entries()) {
+    const slot = EQUIP_SLOTS.find((s) => s.key === slotKey) || (slotKey === TREASURE_SLOT.key ? TREASURE_SLOT : null);
+    if (!slot || !entry) continue;
     const el = entry.el;
     const card = entry.card || null;
     if (!card) {
@@ -3046,7 +3089,7 @@ function resetHandDom() {
   handFresh = true;
 }
 
-// 悬停 / 选中上浮：统一写入 --ty（未选中 0，悬停或选中 -16px），由 CSS transform 过渡平滑位移
+// 悬停 / 选中上浮：统一写入 --ty（未选中 0，悬停或选中 -14px），由 CSS transform 过渡平滑位移
 function updateHandLift(entry) {
   if (!entry || !entry.el) return;
   const handEl = $('hand');
@@ -3054,7 +3097,7 @@ function updateHandLift(entry) {
   const selected = state.selectedCards.includes(entry.id);
   const readonly = !!(handEl && handEl.classList.contains('readonly'));
   const hovering = Boolean(entry.hovered && !readonly && !el.classList.contains('card-disabled'));
-  el.style.setProperty('--ty', selected || hovering ? '-16px' : '0px');
+  el.style.setProperty('--ty', selected || hovering ? '-14px' : '0px');
 }
 
 // 动态紧凑布局：自动居中 + 牌多时负间距叠放；统一写入 --tx，CSS transform 过渡负责平滑位移
@@ -3766,14 +3809,7 @@ function buildArrangeTile(spec, item, order, zone) {
     tile.title = `${c.label || c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
     tile.setAttribute('aria-label', `${c.typeName || c.label || '牌'}：${zone === 'top' ? '牌堆顶' : '牌堆底'}第 ${order} 张，单击切换区域，左右方向键调整顺序`);
   } else {
-    const back = document.createElement('span');
-    back.className = 'picker-back';
-    back.innerHTML = '<span class="picker-back-art" aria-hidden="true"></span>';
-    tile.appendChild(back);
-    const cap = document.createElement('span');
-    cap.className = 'picker-caption';
-    cap.textContent = item.label;
-    tile.appendChild(cap);
+    tile.appendChild(makeCardBackEl('span', 'picker-face', item.label));
     tile.title = item.label;
   }
   const move = document.createElement('span');
@@ -3907,14 +3943,7 @@ function renderPicker() {
       tile.appendChild(face);
       tile.title = `${c.label || c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
     } else {
-      const back = document.createElement('span');
-      back.className = 'picker-back';
-      back.innerHTML = '<span class="picker-back-art" aria-hidden="true"></span>';
-      tile.appendChild(back);
-      const cap = document.createElement('span');
-      cap.className = 'picker-caption';
-      cap.textContent = item.label;
-      tile.appendChild(cap);
+      tile.appendChild(makeCardBackEl('span', 'picker-face', item.label));
       tile.title = item.label;
     }
     tile.addEventListener('click', () => onPickerTileClick(key));

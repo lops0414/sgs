@@ -108,6 +108,11 @@ export function cardArtUrl(nameOrCard) {
   return key ? new URL(`cards/${key}.png`, ASSET_BASE).href : '';
 }
 
+/** 统一牌背图片 URL（所有背面牌复用 .sgs-card.card-back + card-back-img）。 */
+export function cardBackUrl() {
+  return new URL('cards/card_back.png', ASSET_BASE).href;
+}
+
 /** 由引擎 general id 查找 meta 中的武将定义（用于立绘 id 与技能等）。 */
 export function findGeneral(meta, generalId) {
   if (!meta || !Array.isArray(meta.generals)) return null;

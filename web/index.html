@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css?v=20261227-equip">
+  <link rel="stylesheet" href="./style.css?v=20261227-hud">
 </head>
 <body>
   <div id="app" class="app">
@@ -36,13 +36,14 @@
           <section class="table" id="table" aria-label="牌桌">
             <div class="table-halo"></div>
 
-            <!-- 牌桌右上角紧凑双行状态小胶囊（max-width: 148px，贴右上角，不挤占顶部角色行）
-                 第 1 行：迷你牌背 + 牌堆剩余 | 第 X 回合
+            <!-- 牌桌右上角紧凑双行状态小胶囊（贴右上角，不挤占顶部角色行）
+                 第 1 行：[迷你牌背] 牌堆 22 | 第 19 回合
                  第 2 行：当前行动武将 + 阶段（武将名超宽时轻量水平跑马灯滚动） -->
             <div class="table-hud" id="tableHud" role="status" aria-live="off">
               <div class="hud-row hud-row-1">
                 <div class="hud-deck" id="hudDeckWrap" title="牌堆剩余">
                   <span class="hud-deck-icon" aria-hidden="true"></span>
+                  <span class="hud-deck-label">牌堆</span>
                   <strong class="hud-deck-num" id="hudDeck">0</strong>
                 </div>
                 <span class="hud-divider" aria-hidden="true"></span>
@@ -135,14 +136,13 @@
             <div class="self-left" id="selfLeft">
               <div class="judge-bar hidden" id="selfJudges" aria-label="我的判定区"></div>
               <section class="self-zone" id="selfZone" aria-label="我的装备区">
-                <span class="zone-label">装备</span>
                 <div class="equip-list" id="selfEquips"></div>
               </section>
             </div>
 
             <!-- 中下：手牌区 -->
             <section class="hand-zone" id="handZone" aria-label="手牌">
-              <div class="hand-area">
+              <div class="hand-area" id="hand-area">
                 <div class="hand" id="hand"></div>
               </div>
             </section>
@@ -299,6 +299,6 @@
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
 
-  <script type="module" src="./app.js?v=20261227-equip"></script>
+  <script type="module" src="./app.js?v=20261227-hud"></script>
 </body>
 </html>
