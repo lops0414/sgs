@@ -149,7 +149,7 @@ Task<void> Engine::performGuanxing(int owner) {
     req.kind = RequestKind::ArrangeTop;
     req.player = owner;
     req.title = "观星";
-    req.prompt = "将任意张牌按顺序置于牌堆顶（cardIds，先摸到的在前），其余置于牌堆底（bottomIds）";
+    req.prompt = "观星：将卡牌分配至牌堆顶（从左到右依次摸取）或牌堆底";
     req.skillId = "guanxing";
     req.purpose = "guanxing";
     req.cards = looked;

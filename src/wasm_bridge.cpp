@@ -352,15 +352,15 @@ bool parseResponseJson(const std::string& text, const ActionRequest* pending, Ac
     const Value* reqId = root.find("requestId");
     if (reqId != nullptr && reqId->isNumber()) out.requestId = reqId->asInt32();
     if (!readIntArray(root, "cardIds", out.cardIds)) {
-        error = "cardIds must be an array of integers";
+        error = "牌序数据格式错误：牌堆顶牌编号必须为整数数组";
         return false;
     }
     if (!readIntArray(root, "targetIds", out.targetIds)) {
-        error = "targetIds must be an array of integers";
+        error = "目标数据格式错误：目标编号必须为整数数组";
         return false;
     }
     if (!readIntArray(root, "bottomIds", out.bottomIds)) {
-        error = "bottomIds must be an array of integers";
+        error = "牌序数据格式错误：牌堆底牌编号必须为整数数组";
         return false;
     }
     const Value* skillId = root.find("skillId");

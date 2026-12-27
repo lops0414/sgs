@@ -29,11 +29,12 @@
   --radius: clamp(8px, 1vw, 14px);
   --font-body: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Hiragino Sans GB", system-ui, sans-serif;
   --font-title: "Noto Serif SC", "Songti SC", "STSong", "SimSun", "Source Han Serif SC", serif;
-  /* 中央出牌队列实体卡尺寸（约 76 x 106） */
-  --queue-w: clamp(56px, 5.6vw, 76px);
-  --queue-h: calc(var(--queue-w) * 1.4);
-  --reveal-w: clamp(44px, 4.2vw, 58px);
-  --dock-h: clamp(185px, 23vh, 220px);
+  /* 中央唯一单行出牌轨道：所有在轨卡牌统一锁定 82px（5:7），内部排版由 cqw 等比缩放 */
+  --lane-card-w: 82px;
+  --lane-card-h: calc(var(--lane-card-w) * 1.4);
+  /* 手牌宽度收敛在 92~112px（5:7 比例），底栏高度由手牌高度 + 上下呼吸区反推，三栏严格齐高 */
+  --hand-card-w: clamp(92px, 7.4vw, 112px);
+  --dock-h: calc(var(--hand-card-w) * 1.4 + 34px);
 }
 
 * {
@@ -333,17 +334,23 @@ button {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  /* 无名杀高清古风桌面（ol_bg 青铜纹）+ 柔和暗角压边；图片缺失时自动降级为深青墨径向渐变 */
+  background:
+    radial-gradient(circle at center, rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.58) 100%),
+    linear-gradient(180deg, rgba(14, 19, 18, 0.42), rgba(8, 11, 11, 0.56)),
+    url("./assets/bg/table_bg.jpg") center / cover no-repeat,
+    radial-gradient(circle at 50% 42%, #1c2b27 0%, #101a18 52%, #080c0b 100%);
 }
 
+/* 去掉原先生硬的纯黑褐椭圆描边，仅保留极柔和的中心提亮与四周压暗 */
 .table-halo {
   position: absolute;
-  inset: 4% 8%;
-  border-radius: 46% / 42%;
-  border: 1px solid rgba(216, 179, 106, 0.14);
+  inset: 0;
+  border-radius: 0;
+  border: none;
   background:
-    radial-gradient(ellipse at 50% 46%, rgba(120, 86, 44, 0.22), transparent 62%),
-    radial-gradient(ellipse at 50% 50%, rgba(20, 16, 12, 0.4), rgba(10, 8, 6, 0.6));
-  box-shadow: inset 0 0 80px rgba(0, 0, 0, 0.55);
+    radial-gradient(ellipse 72% 62% at 50% 44%, rgba(255, 236, 198, 0.05), transparent 64%);
+  box-shadow: inset 0 0 150px rgba(0, 0, 0, 0.5);
   pointer-events: none;
 }
 
@@ -371,14 +378,25 @@ button {
   min-height: 0;
 }
 
+/* 顶部角色行：限定合理宽度 min(86%, 760px) 居中，避开左右侧角色与右上角 HUD 安全区；
+   默认 space-evenly 均匀舒展，再按顶行人数设置最小间距（2 人舒展 / 3 人适中 / 4~5 人紧凑不重叠） */
 .seat-top {
   grid-column: 2;
   grid-row: 1;
+  justify-self: center;
+  width: min(86%, 760px);
+  max-width: 100%;
   align-items: flex-start;
-  justify-content: center;
-  gap: clamp(8px, 1.2vw, 18px);
+  justify-content: space-evenly;
+  gap: 0;
   flex-wrap: nowrap;
 }
+
+.seat-top[data-count="1"] { gap: 0; }
+.seat-top[data-count="2"] { gap: clamp(48px, 8vw, 120px); }
+.seat-top[data-count="3"] { gap: clamp(28px, 4.5vw, 72px); }
+.seat-top[data-count="4"],
+.seat-top[data-count="5"] { gap: clamp(12px, 2vw, 28px); }
 
 .seat-left {
   grid-column: 1;
@@ -1227,18 +1245,19 @@ button {
   display: none;
 }
 
-/* 牌桌中央展示区：固定尺寸的悬浮舞台，没有黑框、没有文字小胶囊 ------------------
-   - .play-queue 是实体卡牌横向队列（flex 居中，多张牌自动排列、互不重叠）
-   - .center-banner / .table-reveal 绝对定位于队列上下方，显隐不影响队列与页面布局
+/* 牌桌中央展示区：唯一单行横向出牌轨道（.card-lane）的悬浮舞台，没有黑框、没有文字小胶囊
+   - .card-lane 内所有卡牌统一 82px、绝对定位 + translate3d 左老右新单行居中
+   - .center-banner 绝对定位于轨道上方，显隐不影响轨道与页面布局
    -------------------------------------------------------------------------- */
 
+/* 中央出牌安全带：CSS 兜底 56%，JS 再按顶部角色行底边与底部操作条顶边实测校准（--center-top 或 style.top） */
 .center-stage {
   position: absolute;
   left: 50%;
-  top: 47%;
+  top: var(--center-top, 56%);
   transform: translate3d(-50%, -50%, 0);
   width: min(94%, 820px);
-  height: var(--queue-h);
+  height: calc(var(--lane-card-h) + 12px);
   pointer-events: none;
   z-index: 11;
 }
@@ -1271,118 +1290,75 @@ button {
   z-index: 2;
 }
 
-/* 实体卡牌横向队列：固定高度，空队列也占位，保证队列位置绝对稳定 */
-.play-queue {
+/* 实体卡牌横向队列：强制单行 nowrap，多张牌按 --queue-overlap 轻微负间距紧凑排开，绝不换行堆叠 */
+.card-lane {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: clamp(6px, 0.8vw, 10px);
   width: 100%;
   height: 100%;
+  overflow: visible;
 }
 
-.queue-slot {
-  position: relative;
-  flex: 0 0 auto;
-  width: var(--queue-w);
-  height: var(--queue-h);
-  will-change: transform;
+/* 选牌浮层打开时隐藏轨道，避免与浮层内同一批牌重复展示 */
+.table.picker-open .card-lane {
+  visibility: hidden;
 }
 
-.played-card {
-  position: relative;
-  left: auto;
-  top: auto;
-  width: 100%;
-  height: 100%;
-  margin: 0;
+/* 中央唯一单行出牌轨道：所有在轨卡牌（使用 / 打出 / 响应 / 判定 / 弃牌 / 亮出展示）完全复用
+   .sgs-card，并统一锁定 --card-w: var(--lane-card-w, 82px)；绝对定位 + translate3d 单行居中。
+   左老右新：旧牌 transform 过渡 240ms 平滑左移让位，新牌从出牌者角色框中心飞入最右侧 targetX。 */
+.card-lane .played-card,
+.card-lane .lane-static {
+  --card-w: var(--lane-card-w, 82px);
+  position: absolute;
+  left: 0;
+  top: 6px;
   flex: none;
+  margin: 0;
+  opacity: 0;
   cursor: default;
   pointer-events: none;
-  opacity: 0;
-  transform: translate3d(0, 0, 0);
-  transition: none;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(240, 209, 145, 0.28);
+  transform: translate3d(0, 0, 0);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
   will-change: transform, opacity;
   z-index: 2;
 }
 
-.played-card:hover {
-  transform: translate3d(0, 0, 0);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(240, 209, 145, 0.28);
+/* 原地平滑渐隐：opacity -> 0 + translate3d(targetX, -10px, 0) scale(0.9)，280ms 后移除并补位 */
+.card-lane .played-card.lane-leaving {
+  transition: transform 280ms cubic-bezier(0.4, 0, 0.2, 1), opacity 280ms ease;
+  z-index: 1;
 }
 
-/* 卡牌角标：弃牌加半透明“弃”字圆标 */
+/* 飞入途中：由出牌者角色框中心飞向轨道最右侧 targetX（240ms），置顶显示 */
+.card-lane .played-card.lane-flying {
+  z-index: 3;
+}
+
+/* 卡牌角标：弃牌加半透明“弃”字圆标（随 --card-w 等比缩放） */
 .card-badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: 3cqw;
+  right: 3cqw;
   z-index: 5;
-  width: clamp(16px, 1.5vw, 20px);
-  height: clamp(16px, 1.5vw, 20px);
+  width: 18cqw;
+  height: 18cqw;
   display: grid;
   place-items: center;
   border-radius: 50%;
   background: rgba(128, 32, 24, 0.86);
-  border: 1px solid rgba(255, 186, 156, 0.7);
+  border: max(1px, 0.9cqw) solid rgba(255, 186, 156, 0.7);
   color: #ffe4d2;
   font-family: var(--font-title);
-  font-size: clamp(9px, 0.85vw, 11px);
+  font-size: 9.6cqw;
   font-weight: 700;
   line-height: 1;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
   pointer-events: none;
 }
 
-.played-card.discard-card {
+.card-lane .played-card.discard-card {
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(224, 86, 76, 0.42);
-}
-
-/* 展示牌行（五谷丰登 / 遗计等）：实体卡牌，不再是文字小胶囊 */
-.table-reveal {
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 10px);
-  transform: translate3d(-50%, 0, 0);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  width: max-content;
-  max-width: 100%;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.table-reveal:empty,
-.revealed-row:empty,
-.table-cards-row:empty {
-  display: none;
-}
-
-.revealed-row,
-.table-cards-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  max-width: 100%;
-}
-
-.reveal-card {
-  width: var(--reveal-w);
-  aspect-ratio: 5 / 7;
-  flex: none;
-  cursor: default;
-  pointer-events: none;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(240, 209, 145, 0.24);
-  opacity: 0.98;
-}
-
-.reveal-card:hover {
-  transform: translate3d(0, 0, 0);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(240, 209, 145, 0.24);
 }
 
 /* 技能名金色浮层 --------------------------------------------------------- */
@@ -1770,61 +1746,90 @@ button {
 }
 
 .hand {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 0;
-  padding: 0 clamp(4px, 1vw, 12px) 2px;
+  position: relative;
+  display: block;
+  /* 底部保留 6px 安全内边距，严禁裁切手牌最底部的圆角与边框 */
+  padding: 0 clamp(4px, 1vw, 12px) 6px;
   width: 100%;
   height: 100%;
-  /* 绝不横向滚动 / 裁切：超出宽度时由 JS 计算负间距紧凑叠放（--hand-overlap） */
+  /* 绝不横向滚动 / 裁切：手牌绝对定位，由 JS 计算 --tx 统一居中/紧凑叠放 */
   overflow: visible;
 }
 
-/* 手牌卡片高度拉满底部容器（仅顶部预留 16px：14px 悬停上浮 + 2px 余量），
-   宽度由 5 / 7 比例自动联动，视觉上与装备栏、本人角色框齐高，消除手牌上方黑空 */
-.hand .card {
+/* Keyed 复用 + 平滑位移：手牌绝对定位在容器底部（bottom: 6px 留出完整圆角安全区），
+   统一由 transform 的 --tx / --ty 驱动
+   - 新增牌：.hand-entering 从右侧 +36px 上方 -24px 微缩淡入，下一帧过渡到目标位
+   - 移除牌：.hand-leaving 上浮渐隐 150ms 后销毁
+   - 悬停 / 选中：--ty = -16px 上浮（不改 --tx，其他牌位置不动） */
+.hand .sgs-card {
+  --card-w: var(--hand-card-w, clamp(92px, 7.4vw, 112px));
+  position: absolute;
+  left: 0;
+  bottom: 6px;
   z-index: 1;
-  width: auto;
-  height: calc(100% - 16px);
-  aspect-ratio: 5 / 7;
+  margin: 0;
+  transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, filter 180ms ease;
+  will-change: transform;
 }
 
-/* 动态紧凑堆叠：每张牌（除第一张）向左收紧 --hand-overlap，全部完整收拢在容器内 */
-.hand .card + .card {
-  margin-left: calc(var(--hand-overlap, 0px) * -1);
+.hand .sgs-card.hand-entering {
+  opacity: 0;
+  transform: translate3d(calc(var(--tx, 0px) + 36px), -24px, 0) scale(0.88);
+  transition: none;
+  pointer-events: none;
 }
 
-.hand.stacked .card {
-  transition: transform 0.17s cubic-bezier(0.22, 0.9, 0.3, 1), box-shadow 0.17s ease, opacity 0.16s ease;
+.hand .sgs-card.hand-leaving {
+  opacity: 0;
+  transform: translate3d(var(--tx, 0px), -28px, 0) scale(0.92);
+  transition: transform 150ms ease-out, opacity 150ms ease-out;
+  pointer-events: none;
+  z-index: 2;
 }
 
-.hand .card:hover,
-.hand .card.selected,
-.hand .card:focus-visible {
+/* 首次落位 / 重置手牌时禁用手牌过渡，避免开局瞬间出现滑入残影 */
+.hand.hand-instant .sgs-card {
+  transition: none !important;
+}
+
+.hand .sgs-card:hover,
+.hand .sgs-card.selected,
+.hand .sgs-card:focus-visible {
   z-index: 9;
 }
 
-.hand .card:hover:not(.selected) {
-  transform: translate3d(0, -14px, 0);
+.hand:not(.readonly) .sgs-card:hover:not(.card-disabled):not(.hand-leaving):not(.hand-entering) {
+  transform: translate3d(var(--tx, 0px), -16px, 0);
   box-shadow: 0 12px 20px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(240, 209, 145, 0.75);
 }
 
-/* 不可用手牌：保留原位，灰暗提示不可用（不隐藏、不移除，手牌位置不跳动） */
-.card.card-disabled {
-  filter: grayscale(75%) brightness(0.55);
-  pointer-events: none;
-  cursor: default;
+.hand .sgs-card.selected {
+  transform: translate3d(var(--tx, 0px), -16px, 0);
+  box-shadow: 0 0 0 2px var(--gold-bright), 0 12px 22px rgba(0, 0, 0, 0.55), 0 0 20px rgba(216, 179, 106, 0.45);
 }
 
-.hand .card.card-disabled:hover {
-  transform: translate3d(0, 0, 0);
+.hand .sgs-card.card-disabled:hover {
+  transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0);
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
   z-index: 1;
 }
 
+.hand.readonly .sgs-card {
+  cursor: default;
+}
+
+.hand.readonly .sgs-card:hover {
+  transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
+}
+
 .hand-empty {
-  align-self: center;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 34%;
+  text-align: center;
   color: var(--ink-faint);
   font-size: clamp(11px, 1.1vw, 13px);
   letter-spacing: 0.08em;
@@ -2176,244 +2181,249 @@ button {
   transform: scale(1);
 }
 
-/* 手牌 ------------------------------------------------------------------- */
-
-.card {
+/* 卡牌组件 ------------------------------------------------------------------
+   单一 .sgs-card 基础类：底部手牌 / 中央出牌 / 弃牌 / 五谷展示 / 选牌弹窗 全部复用同一
+   HTML 结构与同一套排版，内部字号与内边距使用 cqw（容器查询单位），
+   任意场景只需改写 --card-w 即保持像素级等比一致。 */
+.sgs-card {
+  --card-w: 100px;
+  --card-radius: 8px;
+  --card-bg: linear-gradient(180deg, #f3ead6 0%, #e7d9bc 100%);
+  --card-border: 1px solid rgba(180, 152, 102, 0.75);
   position: relative;
-  flex: 0 0 auto;
-  width: clamp(46px, 5.2vw, 70px);
-  aspect-ratio: 5 / 7;
-  padding: 4px;
-  border-radius: clamp(5px, 0.6vw, 8px);
-  border: 1px solid rgba(70, 54, 34, 0.55);
-  background:
-    radial-gradient(circle at 30% 18%, #fdf8ec, transparent 55%),
-    linear-gradient(165deg, #f4ebd6, #e4d6b8);
-  color: #2b2620;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  user-select: none;
-  cursor: pointer;
-  transform: translate3d(0, 0, 0);
-  transition: transform 0.17s cubic-bezier(0.22, 0.9, 0.3, 1), opacity 0.16s ease, filter 0.16s ease;
-  will-change: transform;
+  align-items: stretch;
+  justify-content: flex-end;
+  width: var(--card-w);
+  height: auto;
+  aspect-ratio: 5 / 7;
+  padding: 0;
+  margin: 0;
+  border: var(--card-border);
+  border-radius: var(--card-radius);
+  background: var(--card-bg);
+  color: #2b2620;
   font-family: var(--font-body);
+  font-size: 16px;
+  line-height: normal;
+  overflow: hidden;
+  box-sizing: border-box;
+  container-type: inline-size;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
+  user-select: none;
+  -webkit-appearance: none;
+  appearance: none;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease;
+  will-change: transform;
 }
 
-.card:hover {
-  transform: translate3d(0, -6px, 0);
-  box-shadow: 0 10px 18px rgba(0, 0, 0, 0.5);
-  z-index: 2;
-}
+/* 场景尺寸：仅改写 --card-w（配合 cqw 内部尺寸自动等比缩放，样式排版零重复）
+   手牌 .hand .sgs-card / 中央轨道 .card-lane .played-card / 选牌 .picker-face 各自只设置 --card-w */
+.sgs-card.red { color: #b3362c; }
+.sgs-card.black { color: #26221c; }
 
-.card.selected {
-  transform: translate3d(0, -14px, 0);
-  box-shadow: 0 0 0 2px var(--gold-bright), 0 12px 22px rgba(0, 0, 0, 0.55), 0 0 20px rgba(216, 179, 106, 0.45);
-  z-index: 3;
-}
-
-.card.playable:not(.selected) {
+.sgs-card.playable:not(.selected) {
   box-shadow: 0 0 0 1px rgba(240, 209, 145, 0.85), 0 4px 12px rgba(0, 0, 0, 0.45);
 }
 
-.card.disabled {
-  opacity: 0.36;
-  filter: grayscale(0.5);
-  cursor: default;
+/* 不可用：统一压暗置灰，仍原位占据手牌布局 */
+.sgs-card.card-disabled {
+  filter: grayscale(75%) brightness(0.55);
   pointer-events: none;
-}
-
-.hand.readonly .card {
   cursor: default;
 }
 
-.hand.readonly .card:hover {
-  transform: translate3d(0, 0, 0);
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42);
-}
-
-.card.red { color: #b3362c; }
-.card.black { color: #26221c; }
-
-/* 手牌 / 飞牌接无名杀卡牌插画：左上 DOM 花色点数角标，底部牌名 */
-.card.has-art {
-  padding: 0;
-  align-items: stretch;
-  justify-content: flex-end;
-  background: linear-gradient(165deg, #f4ebd6, #e4d6b8);
-}
-
-.card-art-wrap {
+/* 插画容器：无边框 / 无描边 / 无阴影 / 无底色块；横向 + 纵向羽化遮罩让四周自然淡出到透明 */
+.sgs-card .card-art-wrap {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
+  left: 2cqw;
+  right: 2cqw;
+  top: 3cqw;
   height: 76%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: none;
+  box-shadow: none;
   z-index: 0;
   pointer-events: none;
+  -webkit-mask-image:
+    linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%),
+    linear-gradient(to bottom, transparent 0%, #000 14%, #000 76%, transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent 0%, #000 18%, #000 82%, transparent 100%),
+    linear-gradient(to bottom, transparent 0%, #000 14%, #000 76%, transparent 100%);
+  mask-composite: intersect;
 }
 
-.card-art {
+/* 轻微内裁切切掉原图最外圈 2~3px 压缩杂边；正片叠底让水墨与宣纸底色自然相融 */
+.sgs-card .card-art {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: center 30%;
+  object-fit: contain;
+  object-position: center center;
+  image-rendering: auto;
+  transform: scale(1.06);
+  transform-origin: center center;
+  mix-blend-mode: multiply;
+  filter: saturate(1.02) contrast(1.06) brightness(1.02);
   pointer-events: none;
   user-select: none;
 }
 
-.card-art-wrap::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(20, 14, 8, 0) 52%, rgba(238, 228, 206, 0.55) 82%, rgba(238, 228, 206, 0.98) 100%);
-}
-
-.card.has-art .card-corner {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  z-index: 3;
-  min-width: 20px;
-  padding: 1px 4px 2px;
-  border-radius: 5px;
-  background: rgba(252, 247, 235, 0.94);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(70, 54, 34, 0.25);
-  line-height: 1.02;
-}
-
-.card.has-art .card-corner .card-suit {
-  margin-top: 0;
-}
-
-.card.has-art .card-name {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  margin-top: auto;
-  padding: 2px 2px 0;
-  background: linear-gradient(180deg, rgba(238, 228, 206, 0) 0%, rgba(238, 228, 206, 0.94) 34%, rgba(233, 222, 198, 0.99) 100%);
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
-}
-
-.card.has-art .card-type-hint {
-  position: relative;
-  z-index: 2;
-  padding-bottom: 2px;
-  background: rgba(233, 222, 198, 0.99);
-  color: rgba(43, 38, 32, 0.62);
-}
-
-.card.has-art .card-order {
-  z-index: 4;
-}
-
-/* 图片缺失或加载失败：隐藏插画，回退为原暗金纸质卡片 */
-.card.has-art.art-missing {
-  padding: 4px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.card.has-art.art-missing .card-art-wrap {
+.sgs-card .card-art-wrap::after {
+  content: none;
   display: none;
 }
 
-.card.has-art.art-missing .card-corner {
-  position: static;
-  min-width: 0;
-  padding: 0;
-  background: none;
-  box-shadow: none;
-  align-self: flex-start;
-}
-
-.card.has-art.art-missing .card-name {
-  width: auto;
-  margin-top: 0;
-  padding: 0 1px;
-  background: none;
-  text-shadow: none;
-}
-
-.card.has-art.art-missing .card-type-hint {
-  padding-bottom: 0;
-  background: none;
-}
-
-.card-corner {
-  align-self: flex-start;
+/* 花色点数：无框透明叠印在牌面左上角，墨黑 / 朱砂红 + 宣纸外发光，随 --card-w 等比缩放 */
+.sgs-card .card-corner {
+  position: absolute;
+  top: 3.2cqw;
+  left: 4.8cqw;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
   line-height: 1;
-  font-weight: 700;
+  text-align: center;
+  font-family: Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  font-weight: 900;
 }
 
-.card-rank {
-  font-size: clamp(11px, 1.15vw, 14px);
+.sgs-card .card-corner .card-rank,
+.sgs-card .card-corner .card-suit {
+  display: block;
+  font-weight: 900;
+  text-shadow: 0 0 3px rgba(240, 232, 215, 0.95), 0 0 6px rgba(240, 232, 215, 0.8);
+}
+
+.sgs-card .card-corner .card-rank {
+  font-size: 18.8cqw;
+  line-height: 0.94;
   font-variant-numeric: tabular-nums;
 }
 
-.card-suit {
-  font-size: clamp(9px, 0.95vw, 11px);
-  margin-top: 1px;
+.sgs-card .card-corner .card-suit {
+  margin-top: 0.6cqw;
+  font-size: 14cqw;
+  line-height: 1;
 }
 
-.card-name {
-  font-family: var(--font-title);
-  font-size: clamp(11px, 1.1vw, 14px);
-  font-weight: 700;
+.sgs-card.red .card-corner,
+.sgs-card.red .card-corner .card-rank,
+.sgs-card.red .card-corner .card-suit {
+  color: #b82222;
+}
+
+.sgs-card.black .card-corner,
+.sgs-card.black .card-corner .card-rank,
+.sgs-card.black .card-corner .card-suit {
+  color: #1a1a1a;
+}
+
+.sgs-card .card-name {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  margin-top: auto;
+  padding: 2cqw 2cqw 0;
+  background: linear-gradient(180deg, rgba(231, 217, 188, 0) 0%, rgba(231, 217, 188, 0.92) 38%, #e7d9bc 100%);
   text-align: center;
+  font-family: var(--font-title);
+  font-size: 12.4cqw;
+  font-weight: 700;
   line-height: 1.12;
   letter-spacing: 0.02em;
-  padding: 0 1px;
   word-break: keep-all;
+  text-shadow: 0 1px 0 rgba(255, 250, 238, 0.6);
 }
 
-.card-type-hint {
-  font-size: clamp(7px, 0.7vw, 9px);
-  color: rgba(43, 38, 32, 0.55);
+.sgs-card .card-type-hint {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  padding: 0 0 3.4cqw;
+  background: #e7d9bc;
+  text-align: center;
+  font-size: 8.4cqw;
+  line-height: 1.25;
   letter-spacing: 0.04em;
+  color: rgba(43, 38, 32, 0.62);
   white-space: nowrap;
 }
 
-.card-order {
+.sgs-card .card-order {
   position: absolute;
-  top: -7px;
-  right: -6px;
-  min-width: 18px;
-  height: 18px;
+  top: 3cqw;
+  right: 3cqw;
+  z-index: 4;
+  min-width: 17cqw;
+  height: 17cqw;
   display: grid;
   place-items: center;
-  padding: 0 4px;
+  padding: 0 4cqw;
   border-radius: 999px;
   background: linear-gradient(180deg, #e6c27c, #a47a35);
   color: #201407;
-  font-size: 11px;
+  font-family: var(--font-body);
+  font-size: 9.6cqw;
   font-weight: 700;
+  line-height: 1;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }
 
-.card[data-category="Trick"],
-.card[data-category="DelayedTrick"] {
-  background:
-    radial-gradient(circle at 30% 18%, #f7f2ff, transparent 55%),
-    linear-gradient(165deg, #efe6f4, #ddd0e8);
+/* 图片缺失或加载失败：隐藏插画，仅保留牌面角标与牌名 */
+.sgs-card.art-missing .card-art-wrap {
+  display: none;
 }
 
-.card[data-category="Weapon"],
-.card[data-category="Armor"],
-.card[data-category="OffensiveHorse"],
-.card[data-category="DefensiveHorse"] {
-  background:
-    radial-gradient(circle at 30% 18%, #f6faf2, transparent 55%),
-    linear-gradient(165deg, #e8efdc, #d3dfc2);
+/* 牌型区分：不改牌面底色亮度，仅底部小字着色 + 极细底部装饰线
+   基本牌深棕 / 锦囊牌暗紫靛青 / 装备牌暗铜绿 */
+.sgs-card[data-category="Basic"] .card-type-hint {
+  color: #5c3d1f;
+}
+
+.sgs-card[data-category="Trick"] .card-type-hint,
+.sgs-card[data-category="DelayedTrick"] .card-type-hint {
+  color: #4a3a72;
+}
+
+.sgs-card[data-category="Weapon"] .card-type-hint,
+.sgs-card[data-category="Armor"] .card-type-hint,
+.sgs-card[data-category="OffensiveHorse"] .card-type-hint,
+.sgs-card[data-category="DefensiveHorse"] .card-type-hint {
+  color: #2d5c4b;
+}
+
+.sgs-card[data-category] .card-type-hint::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 1.2cqw;
+  width: 42%;
+  height: max(1px, 0.9cqw);
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 /* 上下文按钮 ------------------------------------------------------------- */
@@ -2907,10 +2917,6 @@ textarea {
    牌桌中央：实体卡牌选择浮层（五谷丰登 / 观星 / 区域选牌）
    -------------------------------------------------------------------------- */
 
-.table.picker-open .table-reveal {
-  display: none;
-}
-
 .card-picker {
   position: absolute;
   left: 50%;
@@ -2978,16 +2984,17 @@ textarea {
 }
 
 .picker-card {
+  --card-w: clamp(76px, 6.8vw, 96px);
   position: relative;
   flex: 0 0 auto;
   display: block;
-  width: clamp(64px, 6.4vw, 84px);
+  width: var(--card-w);
   aspect-ratio: 5 / 7;
   padding: 0;
   margin: 0;
   border: 0;
   background: none;
-  border-radius: 10px;
+  border-radius: var(--card-radius, 8px);
   font: inherit;
   cursor: pointer;
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
@@ -3008,9 +3015,9 @@ textarea {
 }
 
 .picker-card .picker-face {
-  width: 100%;
-  height: 100%;
-  aspect-ratio: auto;
+  --card-w: inherit;
+  width: var(--card-w);
+  height: auto;
   cursor: pointer;
   pointer-events: none;
   transform: translate3d(0, 0, 0);
@@ -3052,19 +3059,19 @@ textarea {
 
 .picker-card .picker-order {
   position: absolute;
-  top: -8px;
-  left: -8px;
-  min-width: 24px;
-  height: 24px;
+  top: 3cqw;
+  left: 3cqw;
+  min-width: 17cqw;
+  height: 17cqw;
   display: grid;
   place-items: center;
-  padding: 0 5px;
+  padding: 0 4cqw;
   border-radius: 999px;
   background: linear-gradient(180deg, #cfe7ff, #6ea8e0 62%, #35629c);
-  border: 1px solid rgba(236, 246, 255, 0.95);
+  border: max(1px, 0.9cqw) solid rgba(236, 246, 255, 0.95);
   color: #0d1c2c;
   font-family: var(--font-title);
-  font-size: 13px;
+  font-size: 9.6cqw;
   font-weight: 800;
   line-height: 1;
   box-shadow: 0 0 12px rgba(120, 178, 240, 0.6), 0 3px 10px rgba(0, 0, 0, 0.5);
@@ -3138,6 +3145,223 @@ textarea {
 #btnPickerConfirm:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* --------------------------------------------------------------------------
+   观星：官方经典上下双行牌序面板
+   上方牌堆顶（从左到右依次摸取） / 下方牌堆底（置于牌堆底部）
+   -------------------------------------------------------------------------- */
+.card-picker.arrange-mode {
+  width: min(96%, 860px);
+  max-height: 88%;
+  gap: clamp(6px, 1vh, 10px);
+}
+
+.card-picker.arrange-mode .picker-cards {
+  display: block;
+  overflow: visible;
+  padding: 2px 2px 6px;
+}
+
+.arrange-rows {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 1.3vh, 14px);
+  width: 100%;
+}
+
+.arrange-zone {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1vw, 14px);
+  padding: clamp(6px, 1vh, 10px) clamp(8px, 1vw, 12px);
+  border-radius: 12px;
+  border: 1px solid rgba(230, 194, 124, 0.22);
+  background: linear-gradient(180deg, rgba(58, 44, 27, 0.4), rgba(20, 15, 10, 0.5));
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.arrange-zone.arrange-top {
+  border-color: rgba(140, 190, 240, 0.32);
+  background: linear-gradient(180deg, rgba(30, 48, 68, 0.42), rgba(13, 19, 27, 0.55));
+}
+
+.arrange-zone.is-drop-target {
+  border-color: rgba(255, 214, 140, 0.75);
+  box-shadow: 0 0 0 1px rgba(255, 206, 120, 0.45), inset 0 0 22px rgba(255, 186, 96, 0.1);
+}
+
+.arrange-label {
+  flex: 0 0 clamp(64px, 7.2vw, 98px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  align-self: stretch;
+  padding-right: 8px;
+  border-right: 1px solid rgba(230, 194, 124, 0.18);
+}
+
+.arrange-label-title {
+  font-family: var(--font-title);
+  font-size: clamp(13px, 1.15vw, 16px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--gold-bright);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+
+.arrange-bottom .arrange-label-title {
+  color: #e8d4a4;
+}
+
+.arrange-label-sub {
+  font-size: clamp(9.5px, 0.75vw, 11px);
+  line-height: 1.3;
+  color: var(--ink-dim);
+}
+
+.arrange-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 0.75vw, 11px);
+  min-height: calc(clamp(68px, 6vw, 88px) * 1.4 + 14px);
+  padding: 2px 2px 12px;
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: thin;
+}
+
+.arrange-row .picker-card {
+  --card-w: clamp(68px, 6vw, 88px);
+  width: var(--card-w);
+  flex: 0 0 auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.arrange-tile {
+  cursor: grab;
+}
+
+.arrange-tile:active {
+  cursor: grabbing;
+}
+
+.arrange-tile.drag-source {
+  opacity: 0.28;
+}
+
+.arrange-tile.drag-source .picker-face {
+  transform: scale(0.96);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+}
+
+.arrange-row .picker-card:hover .picker-face {
+  transform: translate3d(0, -4px, 0);
+}
+
+.arrange-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(clamp(68px, 6vw, 88px) * 1.4);
+  min-width: 150px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px dashed rgba(230, 194, 124, 0.32);
+  color: var(--ink-dim);
+  font-size: clamp(10.5px, 0.85vw, 12px);
+  line-height: 1.4;
+  text-align: center;
+}
+
+.arrange-marker {
+  flex: 0 0 auto;
+  width: 3px;
+  align-self: stretch;
+  margin: 2px 0 12px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #ffe5aa, #ef9f47);
+  box-shadow: 0 0 12px rgba(255, 174, 92, 0.95);
+  animation: arrangeMarkerIn 0.12s ease;
+}
+
+@keyframes arrangeMarkerIn {
+  from { opacity: 0.2; transform: scaleY(0.7); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+.picker-move {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  z-index: 6;
+}
+
+.picker-card:hover .picker-move,
+.picker-card:focus-within .picker-move,
+.picker-card:focus .picker-move {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.picker-move-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 222, 160, 0.65);
+  background: linear-gradient(180deg, rgba(74, 54, 32, 0.95), rgba(30, 21, 13, 0.98));
+  color: #ffe2ae;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.picker-move-btn:hover,
+.picker-move-btn:focus-visible {
+  background: linear-gradient(180deg, #f0c57a, #b87333);
+  color: #241308;
+  outline: none;
+}
+
+.arrange-ghost {
+  position: fixed !important;
+  z-index: 9999;
+  pointer-events: none !important;
+  margin: 0 !important;
+  transition: none !important;
+  cursor: grabbing;
+}
+
+.arrange-ghost .picker-move {
+  display: none !important;
+}
+
+.arrange-ghost .picker-face {
+  transform: scale(1.02) !important;
+  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.68), 0 0 0 2px rgba(255, 214, 130, 0.9) !important;
+}
+
+@media (hover: none) {
+  .arrange-row .picker-move {
+    opacity: 0.95;
+    pointer-events: auto;
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -3228,10 +3452,6 @@ textarea {
     column-gap: 6px;
     row-gap: 8px;
     padding: 36px 6px 8px;
-  }
-
-  .hand .card {
-    height: min(calc(100% - 16px), 126px);
   }
 
   .seat-head {
@@ -3548,15 +3768,6 @@ textarea {
     font-size: 10px;
   }
 
-  .card {
-    width: clamp(42px, 11.5vw, 56px);
-  }
-
-  :root {
-    --queue-w: clamp(48px, 13.6vw, 60px);
-    --reveal-w: clamp(40px, 11vw, 50px);
-  }
-
   .center-banner {
     font-size: 10.5px;
     padding: 3px 10px;
@@ -3599,10 +3810,6 @@ textarea {
 }
 
 @media (max-height: 640px) {
-  .card {
-    width: clamp(40px, 4.8vw, 58px);
-  }
-
   .skill-slot {
     height: 23px;
   }

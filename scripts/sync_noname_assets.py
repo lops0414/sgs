@@ -8,6 +8,7 @@
 仅复制：
   * 标准版 25 名武将立绘 -> web/assets/generals/<engine general id>.jpg
   * 标准版 + 军争篇卡牌图 -> web/assets/cards/<noname card key>.png
+  * 古风牌桌背景 -> web/assets/bg/table_bg.jpg（含备选 table_bg_alt.jpg）
 
 文件命名与引擎的 general.id / 牌名映射（web/asset_map.js）一一对应，
 避免中文文件名在 URL 编码下加载失败。web/assets/ 已加入 .gitignore，
@@ -70,6 +71,14 @@ CARD_KEYS = [
     "dilu", "jueying", "zhuahuang",
 ]
 
+# 无名杀 image/background 下的古风暗调桌面背景：
+#   table_bg.jpg     —— 主牌桌纹理（ol_bg：青铜古纹，经暗角压边后不抢眼）
+#   table_bg_alt.jpg —— 备选纹理（shengshi：水墨古城，可用于主题切换）
+BACKGROUNDS = {
+    "table_bg.jpg": "ol_bg.jpg",
+    "table_bg_alt.jpg": "shengshi_bg.jpg",
+}
+
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 
@@ -131,7 +140,22 @@ def main() -> int:
         else:
             kept += 1
 
-    print(f"[sync] generals target={len(GENERALS)}  cards target={len(CARD_KEYS)}")
+    # 牌桌背景：复制到 web/assets/bg/，前端缺失时自动降级为深青墨径向渐变
+    src_bg = src_root / "image" / "background"
+    bg_copied = 0
+    for dst_name, src_name in BACKGROUNDS.items():
+        src = find_source(src_bg, Path(src_name).stem)
+        if not src:
+            missing.append(f"background/{src_name}")
+            continue
+        dst = out_root / "bg" / dst_name
+        if copy_if_needed(src, dst):
+            copied += 1
+            bg_copied += 1
+        else:
+            kept += 1
+
+    print(f"[sync] generals target={len(GENERALS)}  cards target={len(CARD_KEYS)}  bg target={len(BACKGROUNDS)} (new bg={bg_copied})")
     print(f"[sync] copied={copied} unchanged={kept} missing={len(missing)}")
     print(f"[sync] output: {out_root}")
     if missing:

@@ -59,14 +59,10 @@
             </div>
             <div class="float-layer" id="floatLayer"></div>
 
-            <!-- 牌桌中央：纯动画展示区（事件横幅 / 实体卡牌队列 / 展示牌行均居中悬浮，不占布局） -->
+            <!-- 牌桌中央：纯动画展示区（事件横幅 + 唯一单行横向出牌轨道：使用/打出/判定/弃牌/亮出展示全部共用） -->
             <div class="center-stage" id="centerStage">
               <div class="center-banner hidden" id="centerBanner"></div>
-              <div class="play-queue" id="playQueue" aria-hidden="true"></div>
-              <div class="table-reveal" id="tableReveal">
-                <div class="revealed-row" id="revealedRow"></div>
-                <div class="table-cards-row" id="tableCardsRow"></div>
-              </div>
+              <div class="card-lane" id="tableCardLane" aria-hidden="true"></div>
             </div>
 
             <!-- 牌桌中央实体卡牌选择浮层：五谷丰登选牌 / 区域选牌（顺手牵羊、过河拆桥、反馈）/ 观星排序 -->

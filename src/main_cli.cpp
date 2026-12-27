@@ -2302,6 +2302,124 @@ void testRende() {
     check(sameIdSet(snapshotHandIds(snap, 1), {a, b, deck[2], deck[3]}), "张飞获得两张牌并在自己回合摸两张");
 }
 
+void testGuanxing() {
+    section("6p. 观星：全置顶 / 全置底 / 混合分配与非法牌序校验");
+    Pool pool;
+    const int deckA = pool.take(CardType::Sha);
+    const int deckB = pool.take(CardType::Shan);
+    const int extra = pool.take(CardType::Tao);
+    const int mixA = pool.take(CardType::Sha);
+    const int mixB = pool.take(CardType::Shan);
+
+    auto runCase = [&](const std::string& label, const std::vector<int>& deck, const std::vector<int>& looked,
+                       const std::vector<int>& top, const std::vector<int>& bottom,
+                       const std::vector<int>& expectHand) {
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("zhugeliang", Role::Lord, 3, {}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}));
+        setup.deck = deck;
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) {
+            check(false, label + "：场景可加载");
+            return;
+        }
+        bool sawArrange = false;
+        bool reqOk = false;
+        bool stopped = false;
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            if (req.kind == RequestKind::ArrangeTop) {
+                if (!sawArrange) {
+                    sawArrange = true;
+                    reqOk = req.player == 0 && req.skillId == "guanxing" && req.title == "观星" &&
+                            req.cards == looked && req.minCards == 0 &&
+                            req.maxCards == static_cast<int>(looked.size()) && !req.canCancel;
+                }
+                resp.type = ResponseType::Arrange;
+                resp.cardIds = top;
+                resp.bottomIds = bottom;
+                return true;
+            }
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                stopped = true;
+                return false;
+            }
+            resp.type = ResponseType::Pass;
+            return true;
+        });
+        const std::vector<int> hand = engine.player(0).hand;
+        bool handOk = hand.size() == expectHand.size();
+        if (handOk) {
+            for (std::size_t i = 0; i < hand.size(); ++i) {
+                if (hand[i] != expectHand[i]) handOk = false;
+            }
+        }
+        checkImpl(dr.ok && stopped && sawArrange && reqOk && handOk, label + "：引擎接受完整划分并按牌序摸牌",
+                  "saw=" + std::to_string(sawArrange) + " reqOk=" + std::to_string(reqOk) +
+                      " stopped=" + std::to_string(stopped) + " handOk=" + std::to_string(handOk));
+    };
+
+    // 全放牌堆顶：牌堆 [deckA, deckB, extra] 观星 2 张，全部置顶后连续摸到 deckA、deckB
+    runCase("观星·全放牌堆顶", {deckA, deckB, extra}, {deckA, deckB}, {deckA, deckB}, {}, {deckA, deckB});
+    // 全放牌堆底：[deckA, deckB] 按序置底，牌堆先摸到 extra，随后摸到牌堆底第一张 deckA
+    runCase("观星·全放牌堆底", {deckA, deckB, extra}, {deckA, deckB}, {}, {deckA, deckB}, {extra, deckA});
+    // 混合分配：牌堆仅 2 张，deckB 置顶、deckA 置底，摸牌顺序为 deckB → deckA
+    runCase("观星·混合分配", {mixA, mixB}, {mixA, mixB}, {mixB}, {mixA}, {mixB, mixA});
+
+    // 边界校验：漏牌、重复牌必须被引擎拒绝（观星牌序无效），随后完整合法牌序可继续对局
+    {
+        ScenarioSetup setup;
+        setup.seats.push_back(makeSeat("zhugeliang", Role::Lord, 3, {}));
+        setup.seats.push_back(makeSeat("zhangfei", Role::Rebel, 4, {}));
+        setup.deck = {deckA, deckB, extra};
+        Engine engine(GameConfig{});
+        if (!engine.beginScenario(setup)) {
+            check(false, "观星·非法牌序：场景可加载");
+            return;
+        }
+        int arrangeCalls = 0;
+        int rejected = 0;
+        bool stopped = false;
+        auto collectErrors = [&]() {
+            for (const RenderEvent& ev : engine.drainEvents()) {
+                if (ev.type == RenderEventType::Error && ev.text.find("观星牌序无效") != std::string::npos) ++rejected;
+            }
+        };
+        const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
+            collectErrors();
+            if (req.kind == RequestKind::ArrangeTop) {
+                ++arrangeCalls;
+                resp.type = ResponseType::Arrange;
+                if (arrangeCalls == 1) {
+                    // 漏牌：只提交一张，且未给出牌堆底列表
+                    resp.cardIds = {deckA};
+                    resp.bottomIds = {};
+                } else if (arrangeCalls == 2) {
+                    // 重复：同一张牌同时出现在牌堆顶与牌堆底
+                    resp.cardIds = {deckA};
+                    resp.bottomIds = {deckA, deckB};
+                } else {
+                    resp.cardIds = {deckA, deckB};
+                    resp.bottomIds = {};
+                }
+                return true;
+            }
+            if (req.kind == RequestKind::PlayAction && req.player == 0) {
+                stopped = true;
+                return false;
+            }
+            resp.type = ResponseType::Pass;
+            return true;
+        });
+        collectErrors();
+        const std::vector<int> hand = engine.player(0).hand;
+        const bool handOk = hand == std::vector<int>({deckA, deckB});
+        checkImpl(dr.ok && stopped && arrangeCalls == 3 && rejected == 2 && handOk,
+                  "观星·漏牌与重复牌被拒绝并重新请求，随后合法牌序正常生效",
+                  "calls=" + std::to_string(arrangeCalls) + " rejected=" + std::to_string(rejected) +
+                      " stopped=" + std::to_string(stopped) + " handOk=" + std::to_string(handOk));
+    }
+}
+
 void testLockedSkillSmoke() {
     section("6s. 锁定技冒烟（距离/空城目标筛选）");
     Pool pool;
@@ -2498,6 +2616,7 @@ int runAll() {
     testZhizheng();
     testJianxiong();
     testRende();
+    testGuanxing();
     testLockedSkillSmoke();
     testAiAndReplay();
 
