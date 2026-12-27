@@ -46,7 +46,7 @@ if(EMSCRIPTEN)
         -sALLOW_MEMORY_GROWTH=1
         -sEXPORT_NAME=createSgsModule
         -sENVIRONMENT=web
-        -sNO_ENTRY=1
+        --no-entry
         -sFILESYSTEM=0
     )
 else()
