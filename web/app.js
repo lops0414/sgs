@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-anchor-fx';
+const ASSET_VERSION = '20261229-modal-layer';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -4749,6 +4749,7 @@ function renderPicker() {
   if (!active) {
     cancelArrangeDrag();
     cardsEl.innerHTML = '';
+    cardsEl.style.removeProperty('--picker-cols');
     el.classList.remove('arrange-mode');
     return;
   }
@@ -4763,12 +4764,15 @@ function renderPicker() {
   cardsEl.innerHTML = '';
   cardsEl.dataset.mode = spec.mode;
   if (spec.mode === 'arrange') {
+    cardsEl.style.removeProperty('--picker-cols');
     const a = renderArrangeRows(cardsEl, spec, prevRects);
     hintEl.textContent = `单击卡牌可在牌堆顶 / 牌堆底之间切换，拖拽可跨区移动或调整左右顺序 · 牌堆顶 ${a.top.length} 张 / 牌堆底 ${a.bottom.length} 张`;
     confirmBtn.textContent = '确认牌序';
     confirmBtn.disabled = false;
     return;
   }
+  // 单行选牌：通知 CSS Grid 按实际牌数等分宽度，确保整张实体牌完整可见、不换行、不产生纵向滚动。
+  cardsEl.style.setProperty('--picker-cols', String(Math.max(1, spec.items.length)));
   for (const item of spec.items) {
     const key = pickerKey(spec, item);
     const isSel = selected.includes(key);
@@ -4886,9 +4890,8 @@ function renderActions() {
   // 卡牌选择浮层接管的操作：操作坞不再渲染任何按钮，仅保留提示文字
   const picker = pickerSpec(pend);
   if (picker) {
-    updateActionFloat({
-      hint: picker.mode === 'arrange' ? '请在牌桌中央选择并排序，然后点击【确认牌序】' : '请在牌桌中央的选牌浮层中选择，然后点击【确认】',
-    });
+    // 选牌模态自带标题/提示/确认按钮，底部不再重复渲染任何文字条或操作按钮。
+    updateActionFloat({ confirmShow: false, cancelShow: false, endShow: false, hint: '' });
     return;
   }
 

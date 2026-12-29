@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=20261229-anchor-fx">
+<link rel="stylesheet" href="./style.css?v=20261229-modal-layer">
 </head>
 <body>
   <div id="app" class="app">
@@ -93,8 +93,7 @@
               </div>
             </div>
 
-            <!-- 中央动态安全区：由 CSS Anchor Positioning 严格约束在四边座位/阶段胶囊与底部操作坞锚点之间；
-                 出牌轨道、实体选牌浮层、火攻展示牌、拼点面板全部在此安全区内部水平垂直居中 -->
+            <!-- 常驻牌桌动态安全区：仅承载中心横幅舞台与出牌轨道，由 CSS Anchor Positioning 严格约束在四边锚点之间 -->
             <div class="center-safe" id="centerSafe">
               <!-- 牌桌中央：事件横幅舞台（与出牌轨道共用安全区中心，横幅悬浮于轨道上方） -->
               <div class="center-stage" id="centerStage">
@@ -104,6 +103,11 @@
               <!-- 唯一中央单行出牌轨道：位于动态安全区正中，锁死几何尺寸，卡牌纯 transform 水平平移 -->
               <div id="table-card-lane" aria-hidden="true"></div>
 
+            </div>
+
+
+            <!-- 牌桌顶层模态承载层：所有选牌/拼点/展示浮层相对整个 #table 居中，不受 #centerSafe 上下锚点夹紧 -->
+            <div class="table-modal-layer" id="tableModalLayer">
               <!-- 牌桌中央实体卡牌选择浮层：五谷丰登选牌 / 区域选牌（顺手牵羊、过河拆桥、反馈）/ 观星排序 -->
               <div class="card-picker hidden" id="cardPicker" role="dialog" aria-modal="false" aria-labelledby="pickerTitle">
                 <div class="picker-head">
@@ -349,6 +353,6 @@
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
 
-<script type="module" src="./app.js?v=20261229-anchor-fx"></script>
+<script type="module" src="./app.js?v=20261229-modal-layer"></script>
 </body>
 </html>

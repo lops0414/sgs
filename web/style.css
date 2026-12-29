@@ -1509,6 +1509,12 @@ button {
   visibility: hidden;
 }
 
+/* 自带标题/提示/确认按钮的选牌模态打开时，隐藏底部重复操作提示区（锚点盒仍保留用于 centerSafe 定位） */
+.table.picker-open #dockOverlay {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* 在轨卡牌统一 82px（5:7），绝对定位 left:0 top:0，仅用 transform / opacity 过渡（240ms cubic-bezier） */
 #table-card-lane > .sgs-card {
   --card-w: var(--table-card-w);
@@ -3299,19 +3305,38 @@ textarea {
    牌桌中央：实体卡牌选择浮层（五谷丰登 / 观星 / 区域选牌）
    -------------------------------------------------------------------------- */
 
-.card-picker {
+/* 牌桌顶层模态承载层：脱离 #centerSafe 的上下锚点夹紧，相对整张牌桌居中悬浮 */
+.table-modal-layer {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate3d(-50%, -50%, 0);
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  container-type: size;
+  --picker-card-w: clamp(52px, 18cqh, 92px);
+  --arrange-card-w: clamp(40px, 15cqh, 80px);
+  --picker-gap: clamp(5px, 0.8cqw, 12px);
+}
+
+.table-modal-layer > .card-picker {
+  position: relative;
+  flex: 0 0 auto;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 20px);
+}
+
+.card-picker {
+  position: relative;
   z-index: 26;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: clamp(6px, 1vh, 10px);
-  width: min(94%, 720px);
-  max-width: 100%;
-  max-height: calc(100% - 6px);
+  width: min(94%, 860px);
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 20px);
   padding: clamp(10px, 1.4vh, 16px) clamp(10px, 1.2vw, 18px);
   border-radius: 16px;
   border: 1px solid rgba(230, 194, 124, 0.45);
@@ -3326,8 +3351,8 @@ textarea {
 }
 
 @keyframes pickerIn {
-  from { opacity: 0; transform: translate3d(-50%, -46%, 0) scale(0.96); }
-  to { opacity: 1; transform: translate3d(-50%, -50%, 0) scale(1); }
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
 .picker-head {
@@ -3354,26 +3379,27 @@ textarea {
 }
 
 .picker-cards {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: clamp(8px, 1vw, 14px);
+  flex: 0 0 auto;
   width: 100%;
   min-height: 0;
-  /* 顶部 18px 安全区 + 左右 12px 安全区：右上角勾选徽章（top/right -9px）与 hover 抬升 100% 不被裁切 */
-  padding: 18px 12px 12px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
+  /* 单行选牌：CSS Grid 按牌数等分可用宽度，上限 --picker-card-w（cqh 按牌桌可用高度收紧），
+     超过上限自动居中；绝不换行、不纵向滚动、不裁切整张实体牌与选中抬升/徽章。 */
+  display: grid;
+  grid-template-columns: repeat(var(--picker-cols, 1), minmax(0, var(--picker-card-w, clamp(52px, 18cqh, 92px))));
+  justify-content: center;
+  align-items: end;
+  gap: var(--picker-gap, clamp(5px, 0.8cqw, 12px));
+  padding: 16px 12px 14px;
+  overflow: visible;
 }
 
 .picker-card {
-  --card-w: var(--picker-card-w);
+  --card-w: 100%;
   position: relative;
   flex: 0 0 auto;
   display: block;
-  width: var(--card-w);
+  width: 100%;
+  min-width: 0;
   aspect-ratio: 5 / 7;
   padding: 0;
   margin: 0;
@@ -3389,7 +3415,7 @@ textarea {
 .picker-card.concealed {
   aspect-ratio: 5 / 7;
   display: block;
-  width: var(--card-w);
+  width: 100%;
 }
 
 .picker-card:focus-visible {
@@ -3562,8 +3588,7 @@ textarea {
   width: min(94%, 560px);
   gap: clamp(5px, 0.9vh, 10px);
   padding: clamp(9px, 1.3vh, 16px) clamp(10px, 1.3vw, 20px);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: visible;
   pointer-events: auto;
   z-index: 28;
   animation: pindianPanelIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -3571,12 +3596,12 @@ textarea {
 .pindian-panel.is-leaving {
   animation: none;
   opacity: 0;
-  transform: translate3d(-50%, -46%, 0) scale(0.97);
+  transform: translate3d(0, 4px, 0) scale(0.97);
   transition: opacity 0.26s ease, transform 0.26s ease;
 }
 @keyframes pindianPanelIn {
-  from { opacity: 0; transform: translate3d(-50%, -46%, 0) scale(0.96); }
-  to { opacity: 1; transform: translate3d(-50%, -50%, 0) scale(1); }
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 .pindian-head {
   gap: 2px 10px;
@@ -3622,7 +3647,7 @@ textarea {
   letter-spacing: 0.02em;
 }
 .pindian-slot {
-  --card-w: clamp(68px, min(10vw, 16vh), 100px);
+  --card-w: clamp(52px, 18cqh, 100px);
   position: relative;
   display: flex;
   align-items: center;
@@ -3727,28 +3752,28 @@ textarea {
    -------------------------------------------------------------------------- */
 .card-picker.arrange-mode {
   width: min(96%, 860px);
-  max-height: 88%;
-  gap: clamp(6px, 1vh, 10px);
+  max-height: calc(100% - 20px);
+  gap: clamp(4px, 0.8vh, 8px);
 }
 
 .card-picker.arrange-mode .picker-cards {
   display: block;
   overflow: visible;
-  padding: 2px 2px 6px;
+  padding: 2px 2px 4px;
 }
 
 .arrange-rows {
   display: flex;
   flex-direction: column;
-  gap: clamp(8px, 1.3vh, 14px);
+  gap: clamp(4px, 0.8vh, 8px);
   width: 100%;
 }
 
 .arrange-zone {
   display: flex;
   align-items: center;
-  gap: clamp(8px, 1vw, 14px);
-  padding: clamp(6px, 1vh, 10px) clamp(8px, 1vw, 12px);
+  gap: clamp(6px, 0.8vw, 10px);
+  padding: clamp(4px, 0.7vh, 8px) clamp(6px, 0.8vw, 10px);
   border-radius: 12px;
   border: 1px solid rgba(230, 194, 124, 0.22);
   background: linear-gradient(180deg, rgba(58, 44, 27, 0.4), rgba(20, 15, 10, 0.5));
@@ -3766,13 +3791,13 @@ textarea {
 }
 
 .arrange-label {
-  flex: 0 0 clamp(64px, 7.2vw, 98px);
+  flex: 0 0 clamp(54px, 7vw, 90px);
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   align-self: stretch;
-  padding-right: 8px;
+  padding-right: 6px;
   border-right: 1px solid rgba(230, 194, 124, 0.18);
 }
 
@@ -3800,18 +3825,19 @@ textarea {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: clamp(6px, 0.75vw, 11px);
-  min-height: calc(var(--arrange-card-w) * 1.4 + 14px);
-  padding: 2px 2px 12px;
-  overflow-x: auto;
-  overflow-y: visible;
-  scrollbar-width: thin;
+  justify-content: center;
+  gap: clamp(4px, 0.6vw, 10px);
+  min-height: calc(var(--arrange-card-w) * 1.4 + 8px);
+  padding: 2px 2px 8px;
+  overflow: visible;
 }
 
 .arrange-row .picker-card {
-  --card-w: var(--arrange-card-w);
-  width: var(--card-w);
-  flex: 0 0 auto;
+  --card-w: 100%;
+  width: 100%;
+  min-width: 0;
+  max-width: var(--arrange-card-w);
+  flex: 1 1 0;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -4506,18 +4532,18 @@ textarea {
     min-width: 54px;
   }
 
-  /* 横屏选牌浮层 */
+  /* 横屏选牌浮层：相对整张牌桌居中，高度按可用 cqh 收紧，无纵向滚动 */
   .card-picker {
-    width: min(92%, 640px);
-    max-height: 88%;
+    width: min(94%, 780px);
+    max-height: calc(100% - 20px);
     gap: 4px;
-    padding: 6px 8px 8px;
+    padding: 6px 10px 8px;
     border-radius: 12px;
   }
 
   .picker-cards {
-    padding: 18px 12px 8px;
-    gap: 8px;
+    padding: 14px 10px 10px;
+    gap: 5px;
   }
 
   .picker-title {
@@ -4542,35 +4568,35 @@ textarea {
     min-height: 28px;
   }
 
-  /* 短横屏：中央浮层保持暗金体系，压缩尺寸并在安全区内部滚动，绝不压住顶部角色/底部操作条 */
+  /* 短横屏：模态浮层相对整张牌桌居中，按牌桌可用高度 cqh 收紧卡牌与内边距，确保完整无裁切 */
   .huogong-showcase {
-    width: min(88%, 250px);
-    padding: 4px 10px 6px;
-    gap: 2px;
-  }
-  .huogong-showcase .picker-title { font-size: 11px; }
-  .huogong-showcase .picker-prompt { font-size: 9px; }
-  .showcase-card-host .sgs-card { --card-w: clamp(28px, 7vh, 36px); }
-  .showcase-card-host { padding: 1px 0; }
-
-  .pindian-panel {
-    width: min(94%, 460px);
-    max-height: 100%;
-    overflow-y: auto;
-    padding: 4px 10px;
+    width: min(88%, 300px);
+    padding: 8px 14px 10px;
     gap: 3px;
   }
-  .pindian-head .picker-title { font-size: 12px; }
-  .pindian-head .picker-prompt { font-size: 9px; }
-  .pindian-slot { --card-w: clamp(30px, 9vh, 42px); }
-  .pindian-side { gap: 1px; }
-  .pindian-side-name { font-size: 9.5px; gap: 3px; }
-  .pindian-side-role { font-size: 8px; }
-  .pindian-vs { min-width: 24px; height: 24px; font-size: 9.5px; }
-  .pindian-result { font-size: 9px; padding: 2px 6px; line-height: 1.35; }
-  .pindian-foot { min-height: 24px; }
-  .pindian-foot .btn { min-height: 24px; padding: 0 10px; font-size: 10px; }
-  .pindian-foot .picker-hint { font-size: 9px; }
+  .huogong-showcase .picker-title { font-size: 13px; }
+  .huogong-showcase .picker-prompt { font-size: 10.5px; }
+  .showcase-card-host .sgs-card { --card-w: clamp(52px, 18cqh, 88px); }
+  .showcase-card-host { padding: 2px 0; }
+
+  .pindian-panel {
+    width: min(94%, 480px);
+    max-height: calc(100% - 20px);
+    overflow: visible;
+    padding: 6px 12px;
+    gap: 4px;
+  }
+  .pindian-head .picker-title { font-size: 13px; }
+  .pindian-head .picker-prompt { font-size: 10px; }
+  .pindian-slot { --card-w: clamp(48px, 18cqh, 84px); }
+  .pindian-side { gap: 2px; }
+  .pindian-side-name { font-size: 10.5px; gap: 3px; }
+  .pindian-side-role { font-size: 9px; }
+  .pindian-vs { min-width: 28px; height: 28px; font-size: 11px; }
+  .pindian-result { font-size: 10.5px; padding: 3px 8px; line-height: 1.35; }
+  .pindian-foot { min-height: 28px; }
+  .pindian-foot .btn { min-height: 28px; padding: 0 12px; font-size: 11px; }
+  .pindian-foot .picker-hint { font-size: 10px; }
 }
 
 /* ==========================================================================
@@ -4960,18 +4986,19 @@ textarea {
     min-width: 56px;
   }
 
-  /* 竖屏选牌浮层：卡背与徽章完整显示，列表允许纵向滚动 */
+  /* 竖屏选牌浮层：卡背与徽章完整显示，按牌数等比收缩单行，无纵向滚动 */
   .card-picker {
-    width: calc(100% - 16px);
-    max-height: 78%;
+    width: calc(100% - 12px);
+    max-width: calc(100% - 12px);
+    max-height: calc(100% - 20px);
     gap: 5px;
     padding: 8px 8px 10px;
     border-radius: 12px;
   }
 
   .picker-cards {
-    padding: 18px 12px 10px;
-    gap: 8px;
+    padding: 14px 8px 10px;
+    gap: 5px;
   }
 
   .picker-title {
