@@ -2624,50 +2624,47 @@ button {
   white-space: nowrap;
 }
 
-/* 属性杀：三张杀 100% 共用同一张 sha.png 原图；仅在牌名文字上做克制的火焰/雷电字效与微型 SVG 纹饰，
-   不增加横线、圆章或任何布局节点，手牌/出牌轨道/选牌弹窗自动继承。 */
-.sgs-card .card-title-text {
+/* 属性杀标题修饰：严格采用指定新版水墨 SVG 样例，牌名绝对居中，背景水墨以 multiply 融入宣纸；不使用 defs/ID。 */
+.sgs-card .card-name {
   position: relative;
-  z-index: 1;
-  display: inline-block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  overflow: visible;
 }
-.sgs-card[data-nature="fire"] .card-name::before,
-.sgs-card[data-nature="thunder"] .card-name::before {
-  content: "";
+
+.sgs-card .card-nature-fx {
   position: absolute;
   left: 50%;
-  top: 0.4cqw;
-  width: 44cqw;
-  height: 10cqw;
-  transform: translateX(-50%);
-  z-index: 0;
+  top: 50%;
+  transform: translate(-50%, -52%);
+  width: 82cqw;
+  height: auto;
   pointer-events: none;
-  opacity: 0.55;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: contain;
+  z-index: 0;
+  mix-blend-mode: multiply;
 }
-.sgs-card[data-nature="fire"] .card-name::before {
-  background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20120%2032%22%3E%3Cg%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M10%2027%20C14%2023%2012%2019%2017%2015%20C18%2019%2022%2021%2021%2025%20C20%2028%2014%2029%2010%2027%20Z%22%20fill%3D%22%23c8431f%22%20fill-opacity%3D%22.16%22%20stroke%3D%22%239e1b14%22%20stroke-width%3D%221.1%22%2F%3E%3Cpath%20d%3D%22M25%2027%20C30%2023%2028%2018%2034%2014%20C35%2019%2040%2021%2038%2025%20C36%2029%2029%2029%2025%2027%20Z%22%20fill%3D%22%23d94816%22%20fill-opacity%3D%22.12%22%20stroke%3D%22%23b23a1f%22%20stroke-width%3D%22.9%22%2F%3E%3Cpath%20d%3D%22M47%2027%20C51%2024%2050%2020%2054%2017%20C55%2021%2059%2022%2057%2026%20C56%2029%2050%2029%2047%2027%20Z%22%20fill%3D%22%23c8431f%22%20fill-opacity%3D%22.1%22%20stroke%3D%22%239e1b14%22%20stroke-width%3D%22.8%22%2F%3E%3Cpath%20d%3D%22M72%2027%20C77%2023%2075%2018%2081%2014%20C82%2019%2087%2021%2085%2025%20C83%2029%2076%2029%2072%2027%20Z%22%20fill%3D%22%23d94816%22%20fill-opacity%3D%22.12%22%20stroke%3D%22%23b23a1f%22%20stroke-width%3D%22.9%22%2F%3E%3Cpath%20d%3D%22M96%2027%20C100%2024%2099%2020%20103%2017%20C104%2021%20108%2022%20106%2026%20C105%2029%2099%2029%2096%2027%20Z%22%20fill%3D%22%23c8431f%22%20fill-opacity%3D%22.1%22%20stroke%3D%22%239e1b14%22%20stroke-width%3D%22.8%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+
+.sgs-card .card-name-text {
+  position: relative;
+  z-index: 1;
 }
-.sgs-card[data-nature="thunder"] .card-name::before {
-  background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20120%2032%22%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%232b4682%22%20stroke-width%3D%221.05%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20opacity%3D%22.62%22%3E%3Cpath%20d%3D%22M10%207%20L15%2013%20L11%2014%20L18%2022%22%2F%3E%3Cpath%20d%3D%22M30%206%20L35%2012%20L31%2014%20L37%2021%22%2F%3E%3Cpath%20d%3D%22M52%208%20L56%2013%20L53%2015%20L59%2022%22%2F%3E%3Cpath%20d%3D%22M74%206%20L79%2012%20L75%2014%20L81%2021%22%2F%3E%3Cpath%20d%3D%22M96%207%20L100%2013%20L97%2015%20L103%2022%22%2F%3E%3C%2Fg%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%233b5fa8%22%20stroke-width%3D%22.7%22%20stroke-linecap%3D%22round%22%20opacity%3D%22.45%22%3E%3Cpath%20d%3D%22M18%2022%20L21%2025%20M37%2021%20L40%2024%20M59%2022%20L62%2025%20M81%2021%20L84%2024%20M103%2022%20L106%2025%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+
+.sgs-card .card-name--fire .card-name-text {
+  color: #8c170f;
+  text-shadow: 0 0 3px rgba(242, 232, 211, 0.94), 0 0 6px rgba(242, 232, 211, 0.78);
 }
-.sgs-card[data-nature="fire"] .card-title-text {
-  color: #9e1b14;
-  background: linear-gradient(90deg, #9e1b14 0%, #c42e1b 55%, #d94816 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  text-shadow: none;
+
+.sgs-card .card-name--thunder .card-name-text {
+  color: #162957;
+  text-shadow: 0 0 3px rgba(242, 232, 211, 0.94), 0 0 6px rgba(242, 232, 211, 0.78);
 }
-.sgs-card[data-nature="thunder"] .card-title-text {
-  color: #1d2d5c;
-  background: linear-gradient(90deg, #1d2d5c 0%, #2b4682 55%, #3b5fa8 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  text-shadow: none;
+
+/* 让火焰/闪电下尖端透出到基本牌小字后方，同时小字仍在最上层可读。 */
+.sgs-card[data-nature="fire"] .card-type-hint,
+.sgs-card[data-nature="thunder"] .card-type-hint {
+  background: transparent;
 }
 
 .sgs-card .card-order {

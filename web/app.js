@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-titlefx';
+const ASSET_VERSION = '20261229-titleink2';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -1583,12 +1583,37 @@ class SgsCardElement extends HTMLElement {
     const corner =
       `<span class="card-corner"><span class="card-rank">${esc(card.rankName || '')}</span>` +
       `<span class="card-suit">${esc(card.suitSymbol || '')}</span></span>`;
+    const title = esc(card.typeName || '牌');
+    const nameBlock = card.nature === 'fire'
+      ? `<div class="card-name card-name--fire">
+  <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 120 40" aria-hidden="true">
+    <!-- 外层升腾三瓣主焰（底部圆润聚势，上方三缕焰舌微向右飘） -->
+    <path d="M58 37 C45 37, 36 31, 36 22 C36 16, 39 12, 43 9 C42 14, 45 17, 48 16 C49 9, 55 4, 63 1 C61 7, 64 11, 68 12 C72 9, 77 7, 82 6 C79 13, 83 18, 83 24 C83 32, 73 37, 58 37 Z" fill="#b82514" fill-opacity="0.30"/>
+    <!-- 内层炽热焰心 -->
+    <path d="M58 35 C50 35, 45 30, 46 24 C47 19, 53 15, 59 11 C58 16, 62 18, 66 16 C69 19, 72 23, 71 27 C70 32, 65 35, 58 35 Z" fill="#e05319" fill-opacity="0.36"/>
+  </svg>
+  <span class="card-name-text">${title}</span>
+</div>`
+      : card.nature === 'thunder'
+        ? `<div class="card-name card-name--thunder">
+  <svg class="card-nature-fx card-nature-fx--thunder" viewBox="0 0 120 40" aria-hidden="true">
+    <!-- 主体锐利闪电符号 ⚡（经典单向 Z 字折角，中心精准对齐文字） -->
+    <path d="M76 1 L46 20 L61 20 L43 39 L75 17 L59 17 Z" fill="#1d387a" fill-opacity="0.38"/>
+    <!-- 内核高亮青蓝雷锋（增强闪电立体层次） -->
+    <path d="M71 5 L52 19 L62 19 L49 34 L69 18 L58 18 Z" fill="#3a6bc4" fill-opacity="0.28"/>
+    <!-- 右上与左下外侧极细折线电芒（远离中心，不与主干交叉） -->
+    <path d="M82 9 L89 6 L86 12 L93 10" fill="none" stroke="#2c5299" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.45"/>
+    <path d="M38 30 L31 33 L34 27 L27 29" fill="none" stroke="#2c5299" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.45"/>
+  </svg>
+  <span class="card-name-text">${title}</span>
+</div>`
+        : `<span class="card-name"><span class="card-name-text">${title}</span></span>`;
     return (
       (artUrl
         ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"${o.lazy ? ' loading="lazy"' : ''}></span>`
         : '') +
       corner +
-      `<span class="card-name"><span class="card-title-text">${esc(card.typeName || '牌')}</span></span>` +
+      nameBlock +
       `<span class="card-type-hint">${esc(o.typeHint || card.categoryName || '牌')}</span>` +
       (o.orderIndex ? `<span class="card-order">${o.orderIndex}</span>` : '') +
       (o.badge ? `<span class="card-badge">${esc(o.badge)}</span>` : '')
