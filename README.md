@@ -99,6 +99,24 @@ python -m http.server 8765 --bind 0.0.0.0
 - 如果 Windows 防火墙开启，需要允许所用 `python.exe` 或 TCP 8765 入站；也可改用已经被防火墙放行的 Python 解释器启动。
 - 修改前端资源后如遇浏览器缓存，可在设置或 URL 查询参数中刷新版本号（`web/app.js` 的 `ASSET_VERSION` 与 `web/index.html` 的资源查询串）。
 
+### GitHub Pages 部署
+
+仓库根目录提供静态入口 [index.html](index.html)，会跳转到 `web/index.html`：
+
+- 入口页自动跳转并保留查询参数与 hash（如 `?laneDebug=1`）；
+- 前端脚本与 WASM 使用相对路径，兼容项目站点 `https://<username>.github.io/<repo>/` 与用户站点根路径；
+- `web/assets/` 美术素材目前仍在 `.gitignore` 中不入库（等完美版再纳入），`.nojekyll` 也不入库；未同步素材时页面会走暗金/无立绘降级样式，不影响核心游戏逻辑。
+
+部署步骤：
+
+1. 将仓库推送到 GitHub（默认分支 `main`），确认 `index.html` 与 `web/` 已在仓库中；
+2. 如需展示完整立绘/卡图，请在发布前于本地运行 `scripts/sync_noname_assets.py` 并将生成的 `web/assets/` 随部署分支/制品一并发布（当前主分支不追踪它）；
+3. 打开 GitHub 仓库 **Settings → Pages → Build and deployment**，Source 选择 **Deploy from a branch**；
+4. Branch 选择 `main`、目录选择 `/`（root），点击 **Save**；
+5. 等待 Actions 中的 `pages build and deployment` 完成，访问 `https://<username>.github.io/<repo>/` 即可。
+
+本地可用仓库根目录的静态服务器验证入口跳转：`python -m http.server 8766 --bind 0.0.0.0`，然后访问 `http://127.0.0.1:8766/`。
+
 ## 规则与配置说明
 
 - `GameConfig::expansionMask` 使用位掩码：`ExpansionWind=1`、`ExpansionFire=2`、`ExpansionForest=4`、`ExpansionMountain=8`，默认 `0xF` 全开；设为 `0` 时仅注册标准 25 将。
@@ -109,7 +127,7 @@ python -m http.server 8765 --bind 0.0.0.0
 
 ## 美术资源
 
-前端立绘与卡牌图使用本地无名杀资源映射：`web/asset_map.js` 维护引擎武将 ID 到 `web/assets/generals/<id>.jpg` 的映射，`scripts/sync_noname_assets.py` 可一键同步标准 25 将、风火林山 32 将立绘与卡牌图。属性杀不采用任何 CSS 染色滤镜：同步脚本将本地无名杀 `image/card/liehuo.png`（烈火）与 `image/card/tianlei.png`（天雷）独立水墨原图按原字节复制为 `web/assets/cards/sha_fire.png` / `sha_thunder.png`，前端严格按 `nature === 'fire' | 'thunder'` 取图。第三方美术资源位于 `web/assets/`，按 `.gitignore` 约定不纳入 Git；仓库不包含受版权限制的原画文件。
+前端立绘与卡牌图使用本地无名杀资源映射：`web/asset_map.js` 维护引擎武将 ID 到 `web/assets/generals/<id>.jpg` 的映射，`scripts/sync_noname_assets.py` 可一键同步标准 25 将、风火林山 32 将立绘与卡牌图。属性杀不采用任何 CSS 染色滤镜：同步脚本将本地无名杀 `image/card/liehuo.png`（烈火）与 `image/card/tianlei.png`（天雷）独立水墨原图按原字节复制为 `web/assets/cards/sha_fire.png` / `sha_thunder.png`，前端严格按 `nature === 'fire' | 'thunder'` 取图。第三方美术资源位于 `web/assets/`，按 `.gitignore` 约定暂不纳入 Git（等完美版后再纳入）；需要时运行同步脚本一键生成本地素材即可。
 
 ## Git 提交流程
 
