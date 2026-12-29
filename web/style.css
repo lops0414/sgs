@@ -32,8 +32,10 @@
   /* ---- 核心尺寸变量（桌面默认；横屏 / 竖屏 @media 只覆盖这些变量） ---------------- */
   --topbar-h: 56px;
   --card-w: clamp(92px, 7.4vw, 112px); /* 手牌宽度（5:7 比例） */
-  --bottom-dock-h: calc(var(--card-w) * 1.4 + 6px); /* 紧凑底栏操作区自然高度：仅手牌高度 + 底部 6px 留边，无顶部冗余空白 */
-  --bottom-h: calc(var(--card-w) * 1.4 + 16px); /* 底部占位估算（供非 Anchor 降级回退），等于紧凑底栏 + 上下边距 */
+  /* 底栏唯一垂直内边距/手牌抬升变量：同时驱动 #bottom-dock 上下 padding、手牌选中抬升与普通悬停半抬 */
+  --dock-pad-y: 14px;
+  --bottom-dock-h: calc(var(--card-w) * 1.4 + var(--dock-pad-y) + var(--dock-pad-y)); /* 底栏自然高度 = 手牌高度 + 上下等距 padding */
+  --bottom-h: calc(var(--card-w) * 1.4 + var(--dock-pad-y) + var(--dock-pad-y) + 10px); /* 底部占位估算（供非 Anchor 降级回退） */
   /* #selfHero 高于紧凑底栏时向牌桌底部探出的高度（含阶段胶囊 10px 避让），由统一 seat-w / card-w 推导 */
   --hero-protrude: max(0px, calc(var(--seat-w) * 4 / 3 - var(--bottom-dock-h) + 10px));
   --seat-w: clamp(115px, 10vw, 148px);
@@ -45,7 +47,6 @@
   --phase-pill-reserve: 30px;
   /* 唯一武将牌宽高比：牌桌 .seat-card 与右下角本人框 #selfHero 共用，右栏宽度由高度驱动 */
   --hero-aspect: 3 / 4;
-  --hand-lift: -14px;
   --dock-gap: clamp(6px, 1vw, 14px);
   /* 派生尺寸：全部由上方核心变量计算，组件内禁止再硬编码尺寸 */
   --lane-card-w: var(--table-card-w);
@@ -1632,7 +1633,8 @@ button {
   flex: 0 0 auto;
   display: block;
   height: auto;
-  padding: 2px clamp(8px, 1.2vw, 16px) calc(6px + env(safe-area-inset-bottom, 0px));
+  /* 垂直外边距清零：底栏呼吸完全由 #bottom-dock 的等距 --dock-pad-y 与操作条 8px 间隙承担 */
+  padding: 0 clamp(8px, 1.2vw, 16px) env(safe-area-inset-bottom, 0px);
   background: linear-gradient(180deg, rgba(18, 14, 11, 0.78), rgba(12, 9, 7, 0.97));
   border-top: 1px solid var(--line);
   backdrop-filter: blur(10px);
@@ -1647,7 +1649,8 @@ button {
   anchor-name: --table-bottom-edge;
   position: absolute;
   left: 50%;
-  bottom: 4px;
+  /* 与 #bottom-dock 上沿保持 8px：table 底=footer 顶，#bottom-dock 顶=+1px border，bottom:7px → 间距 8px */
+  bottom: 7px;
   transform: translate3d(-50%, 0, 0);
   z-index: 24;
   display: flex;
@@ -1833,9 +1836,12 @@ button {
   column-gap: var(--dock-gap);
   width: calc(100% - var(--seat-w) - var(--dock-gap));
   height: var(--bottom-dock-h);
+  padding-top: var(--dock-pad-y);
+  padding-bottom: var(--dock-pad-y);
   min-width: 0;
   min-height: 0;
   overflow: visible;
+  overflow-y: visible;
 }
 
 @supports not (left: anchor(right)) {
@@ -1957,8 +1963,10 @@ button {
   display: flex;
   align-items: stretch;
   justify-content: center;
-  /* 压减顶部冗余：手牌卡面直接贴近底栏紧凑高度；显式纵向 overflow visible，选中上浮 -16px 自然探入牌桌底部空白，绝不裁切 */
-  padding-top: 0;
+  /* 手牌区所有垂直 padding/margin 清零：上下留白完全由 #bottom-dock 的 --dock-pad-y 统一提供；
+     显式 overflow-y: visible，选中抬升只吃上 padding，刚好抵住底栏上沿内侧，绝不裁切或越界 */
+  padding: 0;
+  margin: 0;
   overflow: visible;
   overflow-y: visible;
 }
@@ -1966,22 +1974,24 @@ button {
 .hand {
   position: relative;
   display: block;
-  /* 底栏高度 = 手牌高度 + 6px，卡牌 bottom:6px 即顶边对齐底栏上沿；由 JS 计算 --tx 统一居中/紧凑叠放 */
+  /* 内容区高度 = 手牌自然高度（#bottom-dock 高度扣除上下等距 --dock-pad-y）；卡牌 bottom:0 上下贴齐内容区 */
   padding: 0 clamp(4px, 1vw, 12px);
+  margin: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
 }
 
-/* Keyed 复用 + 平滑位移：手牌绝对定位在容器底部（bottom: 6px 留出完整圆角安全区），
+/* Keyed 复用 + 平滑位移：手牌绝对定位在内容区底部（bottom:0），上下边缘恰好与装备区 4 栏齐平；
    统一由 transform 的 --tx / --ty 驱动
    - 新增牌：.hand-entering 从右侧 +36px 上方 -24px 微缩淡入，下一帧过渡到目标位
    - 移除牌：.hand-leaving 上浮渐隐 150ms 后销毁
-   - 悬停 / 选中：--ty = -16px 上浮（不改 --tx，其他牌位置不动） */
+   - 选中：沿 Y 轴精确上移 var(--dock-pad-y)，卡牌顶边抵至 #bottom-dock 上沿内侧
+   - 普通空闲出牌悬停：仅上移 0.5 × var(--dock-pad-y)，仍在顶部 padding 内；选牌态悬停保持 Y=0 */
 .hand .sgs-card {
   position: absolute;
   left: 0;
-  bottom: 6px;
+  bottom: 0;
   z-index: 1;
   margin: 0;
   transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0);
@@ -2009,31 +2019,35 @@ button {
   transition: none !important;
 }
 
-/* 纵向抬升（-16px）与高对比金色选中边框 100% 专属 .selected；未选中牌恒回基线。 */
+/* 选中抬升量直接绑定唯一变量 --dock-pad-y：位移刚好等于上 padding，卡牌顶边贴齐 #bottom-dock 上沿内侧。
+   金色外发光收敛到 8px 柔和范围，配合上方操作条 8px 呼吸间隙，不触碰任何操作按钮。 */
 .hand .sgs-card.selected,
 .hand .sgs-card:focus-visible {
   z-index: 9;
 }
 
 .hand .sgs-card.selected {
-  transform: translate3d(var(--tx, 0px), -16px, 0);
-  box-shadow: 0 0 0 2px var(--gold-bright), 0 12px 22px rgba(0, 0, 0, 0.55), 0 0 20px rgba(216, 179, 106, 0.45);
+  transform: translate3d(var(--tx, 0px), calc(-1 * var(--dock-pad-y)), 0);
+  box-shadow: 0 0 0 2px var(--gold-bright), 0 8px 18px rgba(0, 0, 0, 0.55), 0 0 8px rgba(216, 179, 106, 0.38);
 }
 
 .hand.readonly .sgs-card {
   cursor: default;
 }
 
-/* 仅真悬停（鼠标/触控笔）设备启用 hover 反馈；触摸设备零粘滞，反选瞬间 .hover-suppressed 排除。 */
+/* 仅真悬停（鼠标/触控笔）设备启用 hover 反馈；触摸设备零粘滞，反选瞬间 .hover-suppressed 排除。
+   普通空闲出牌态未选牌悬停仅半程轻抬（0.5 × --dock-pad-y，严格位于上 padding 内）；
+   .is-selecting-cards 选牌态未选牌悬停保持 translateY(0) 不变。 */
 @media (hover: hover) and (pointer: fine) {
-  .hand .sgs-card.selectable:not(.selected):not(.hover-suppressed):not(.card-disabled):not(.hand-leaving):not(.hand-entering):hover {
+  .hand-area:not(.is-selecting-cards) .hand .sgs-card.selectable:not(.selected):not(.hover-suppressed):not(.card-disabled):not(.hand-leaving):not(.hand-entering):hover {
     z-index: 9;
-    transform: translate3d(var(--tx, 0px), 0px, 0);
+    transform: translate3d(var(--tx, 0px), calc(-0.5 * var(--dock-pad-y)), 0);
     filter: brightness(1.05);
     box-shadow: 0 0 0 1px rgba(240, 209, 145, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4);
   }
 
   .hand-area.is-selecting-cards .hand .sgs-card.selectable:not(.selected):not(.hover-suppressed):not(.card-disabled):not(.hand-leaving):not(.hand-entering):hover {
+    z-index: 9;
     transform: translate3d(var(--tx, 0px), 0px, 0);
     filter: brightness(1.05);
     box-shadow: 0 0 0 1px rgba(240, 209, 145, 0.55), 0 4px 12px rgba(0, 0, 0, 0.38);
@@ -4263,7 +4277,8 @@ textarea {
   :root {
     --topbar-h: 56px;
     --card-w: clamp(92px, 7.4vw, 112px);
-    --bottom-h: calc(var(--card-w) * 1.4 + 16px);
+    --dock-pad-y: 14px;
+    --bottom-h: calc(var(--card-w) * 1.4 + var(--dock-pad-y) + var(--dock-pad-y) + 10px);
     --seat-w: clamp(115px, 10vw, 148px);
     --table-card-w: clamp(64px, 5.7vw, 82px);
     --equip-w: clamp(140px, 15vw, 200px);
@@ -4308,14 +4323,14 @@ textarea {
 @media (orientation: landscape) and (max-height: 540px) {
   :root {
     --topbar-h: 34px;
-    --bottom-h: calc(var(--card-w) * 1.4 + 10px);
+    --dock-pad-y: 10px;
+    --bottom-h: calc(var(--card-w) * 1.4 + var(--dock-pad-y) + var(--dock-pad-y) + 10px);
     --seat-w: clamp(66px, 8.5vw, 86px);
     --card-w: clamp(64px, 8vw, 80px);
     --table-card-w: clamp(54px, 6.8vw, 68px);
     --equip-w: clamp(105px, 14vw, 135px);
     --table-edge-gap: 4px;
     --dock-gap: 12px;
-    --hand-lift: -14px;
     --center-safe-gap: 4px;
     --phase-pill-reserve: 22px;
     --table-card-w: clamp(32px, 4.4vw, 42px);
@@ -4507,14 +4522,14 @@ textarea {
     font-size: 10px;
   }
 
-  /* 底部操作区 + Anchor 独立本人角色框：短横屏紧凑底栏，手牌贴顶，零顶部冗余 */
+  /* 底部操作区 + Anchor 独立本人角色框：短横屏底栏上下等距留白完全由 --dock-pad-y(10px) 驱动 */
   .dock {
-    padding: 2px 8px calc(3px + env(safe-area-inset-bottom, 0px));
+    padding: 0 8px env(safe-area-inset-bottom, 0px);
   }
 
   .hand-area,
   #hand-area {
-    padding-top: 0;
+    padding: 0;
   }
 
   .hand {
@@ -4522,7 +4537,7 @@ textarea {
   }
 
   .hand .sgs-card {
-    bottom: 3px;
+    bottom: 0;
     border-radius: 6px;
   }
 
@@ -4607,7 +4622,7 @@ textarea {
 
   /* 操作坞压缩为单行提示 + 单行操作：紧贴手牌区上方，不侵入中央出牌轨道 */
   .dock-overlay {
-    bottom: 10px;
+    bottom: 7px;
     gap: 2px;
     width: min(calc(100% - 2 * var(--seat-w) - 24px), 720px);
   }
@@ -4755,14 +4770,14 @@ textarea {
 @media (orientation: portrait), (max-aspect-ratio: 1 / 1) {
   :root {
     --topbar-h: 42px;
-    --bottom-h: calc(var(--card-w) * 1.4 + 18px);
+    --dock-pad-y: 10px;
+    --bottom-h: calc(var(--card-w) * 1.4 + var(--dock-pad-y) + var(--dock-pad-y) + 10px);
     --seat-w: clamp(58px, 16vw, 78px);
     --card-w: clamp(82px, 24vw, 112px);
     --table-card-w: clamp(48px, 13vw, 62px);
     --equip-w: clamp(66px, 18.5vw, 88px);
     --table-edge-gap: 8px;
     --dock-gap: 12px;
-    --hand-lift: -14px;
     --center-safe-gap: 6px;
     --phase-pill-reserve: 22px;
   }
@@ -4937,15 +4952,15 @@ textarea {
     padding: 2px 10px;
   }
 
-  /* 底部操作区 + Anchor 独立本人角色框：竖屏紧凑底栏，手牌贴顶，零顶部冗余 */
+  /* 底部操作区 + Anchor 独立本人角色框：竖屏底栏上下等距留白完全由 --dock-pad-y(10px) 驱动 */
   .dock {
-    padding: 3px var(--bottom-pad-x, 6px) calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 0 var(--bottom-pad-x, 6px) env(safe-area-inset-bottom, 0px);
     --bottom-pad-x: 6px;
   }
 
   .hand-area,
   #hand-area {
-    padding-top: 0;
+    padding: 0;
   }
 
   .hand {
@@ -4953,7 +4968,7 @@ textarea {
   }
 
   .hand .sgs-card {
-    bottom: 5px;
+    bottom: 0;
     border-radius: 8px;
   }
 
@@ -5052,7 +5067,7 @@ textarea {
 
   /* 操作坞：单行紧凑条，紧贴手牌区上方 */
   .dock-overlay {
-    bottom: 4px;
+    bottom: 7px;
     gap: 3px;
     width: calc(100% - 12px);
   }
