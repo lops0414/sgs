@@ -140,7 +140,7 @@ python -m http.server 8790 --bind 0.0.0.0
 
 ## 美术资源
 
-前端立绘与卡牌图使用本地无名杀资源映射：`web/asset_map.js` 维护引擎武将 ID 到 `web/assets/generals/<id>.jpg` 的映射，`scripts/sync_noname_assets.py` 可一键同步标准 25 将、风火林山 32 将立绘与卡牌图。属性杀不采用任何 CSS 染色滤镜：同步脚本将本地无名杀 `image/card/liehuo.png`（烈火）与 `image/card/tianlei.png`（天雷）独立水墨原图按原字节复制为 `web/assets/cards/sha_fire.png` / `sha_thunder.png`，前端严格按 `nature === 'fire' | 'thunder'` 取图。第三方美术资源位于 `web/assets/`，按 `.gitignore` 约定暂不纳入 Git（等完美版后再纳入）；需要时运行同步脚本一键生成本地素材即可。
+前端立绘与卡牌图使用本地无名杀资源映射：`web/asset_map.js` 维护引擎武将 ID 到 `web/assets/generals/<id>.jpg` 的映射，`scripts/sync_noname_assets.py` 可一键同步标准 25 将、风火林山 32 将立绘与卡牌图。属性杀不采用任何 CSS 染色滤镜，也不拿其他牌图顶包：本地无名杀 `image/card/` 没有独立的火杀/雷杀文件，noname 源码在 `sha` 带 `fire`/`thunder` nature 时默认仍加载 `image/card/sha.png`，并通过 `.card.fullskin.fire/.thunder` 的牌名色与描边区分；同步脚本将官方 `sha.png` 原字节复制为 `web/assets/cards/sha_fire.png` / `sha_thunder.png`，前端严格按 `nature === 'fire' | 'thunder'` 取图并复刻官方牌名色/微标。横置铁索按官方水平横跨样式绘制（本地无名杀无独立 `chain.png`，官方为 DOM/CSS 水平链节）。第三方美术资源位于 `web/assets/`，按 `.gitignore` 约定暂不纳入 Git（等完美版后再纳入）；需要时运行同步脚本一键生成本地素材即可。
 
 ## Git 提交流程
 

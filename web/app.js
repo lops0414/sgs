@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-components';
+const ASSET_VERSION = '20261229-official2d';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -1583,6 +1583,10 @@ class SgsCardElement extends HTMLElement {
     const corner =
       `<span class="card-corner"><span class="card-rank">${esc(card.rankName || '')}</span>` +
       `<span class="card-suit">${esc(card.suitSymbol || '')}</span></span>`;
+    const nature = card.nature === 'fire' || card.nature === 'thunder' ? card.nature : '';
+    const natureMark = nature
+      ? `<span class="card-nature-mark ${nature}" aria-hidden="true">${nature === 'fire' ? '火' : '雷'}</span>`
+      : '';
     return (
       (artUrl
         ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"${o.lazy ? ' loading="lazy"' : ''}></span>`
@@ -1590,6 +1594,7 @@ class SgsCardElement extends HTMLElement {
       corner +
       `<span class="card-name">${esc(card.typeName || '牌')}</span>` +
       `<span class="card-type-hint">${esc(o.typeHint || card.categoryName || '牌')}</span>` +
+      natureMark +
       (o.orderIndex ? `<span class="card-order">${o.orderIndex}</span>` : '') +
       (o.badge ? `<span class="card-badge">${esc(o.badge)}</span>` : '')
     );
@@ -2896,8 +2901,9 @@ class SgsChainOverlayElement extends HTMLElement {
   }
 
   static svgHtml(unique, variant) {
+    // 官方横置铁索：严格水平、纤细暗银/青铁环链；不使用斜向粗环。
     const palettes = {
-      solid: ['#1c2024', '#9aa4ab', '#f8fbfc', '#77828a', '#252a2e', '#b3bdc3', '#111417'],
+      solid: ['#1b282c', '#7f989e', '#eef8f7', '#8ba4a9', '#2b3c41', '#a9c0c4', '#162226'],
       ghost: ['#1a2e3a', '#89b7cf', '#e3f5ff', '#5f95b0', '#183343', '#9acbe0', '#0f202a'],
       untie: ['#332415', '#d2a864', '#fff0c5', '#ad7f3a', '#33230f', '#ebc57d', '#211407'],
     };
@@ -2907,20 +2913,21 @@ class SgsChainOverlayElement extends HTMLElement {
       stops.map((c, i) => `<stop offset="${Math.round((i / (stops.length - 1)) * 100)}%" stop-color="${c}"/>`).join('') +
       '</linearGradient>';
     const links = [];
-    for (let i = 0; i < 13; i += 1) {
-      const cx = 9 + i * 14.8;
-      const cy = 36 + Math.sin(i * 0.78) * 1.35;
-      const rot = i % 2 === 0 ? 24 : -24;
+    for (let i = 0; i < 20; i += 1) {
+      const cx = 6 + i * 12;
+      const cy = 22 + Math.sin(i * 0.55) * 0.45;
+      const horizontal = i % 2 === 0;
+      const rx = horizontal ? 9.0 : 4.5;
+      const ry = horizontal ? 4.7 : 6.8;
       links.push(
-        `<g transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${rot})">` +
-          '<ellipse rx="10.4" ry="6.3" fill="none" stroke="#040608" stroke-opacity=".84" stroke-width="6.6"/>' +
-          `<ellipse rx="10.4" ry="6.3" fill="none" stroke="url(#${gradientId})" stroke-width="4"/>` +
-          '<ellipse rx="7.7" ry="3.45" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="1" stroke-dasharray="9 28" stroke-dashoffset="-2" transform="rotate(-12)"/>' +
-          '<circle cx="10.1" cy="0" r="1.15" fill="rgba(255,255,255,.42)"/>' +
+        `<g transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)})">` +
+          `<ellipse rx="${rx}" ry="${ry}" fill="none" stroke="#071014" stroke-opacity=".78" stroke-width="3.1"/>` +
+          `<ellipse rx="${rx}" ry="${ry}" fill="none" stroke="url(#${gradientId})" stroke-width="1.95"/>` +
+          `<ellipse rx="${(rx * 0.72).toFixed(1)}" ry="${(ry * 0.62).toFixed(1)}" fill="none" stroke="rgba(255,255,255,.48)" stroke-width=".65" stroke-dasharray="7 22" stroke-dashoffset="-1.5" transform="rotate(${horizontal ? -8 : 8})"/>` +
         '</g>'
       );
     }
-    return `<svg class="chain-svg" viewBox="0 0 196 72" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs>${grad}</defs><g class="chain-links">${links.join('')}</g></svg>`;
+    return `<svg class="chain-svg" viewBox="0 0 240 44" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs>${grad}</defs><g class="chain-links">${links.join('')}</g></svg>`;
   }
 
   render() {

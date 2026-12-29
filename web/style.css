@@ -2624,6 +2624,44 @@ button {
   white-space: nowrap;
 }
 
+/* 属性杀：本地无名杀官方以 sha.png 为底图，通过牌名色/描边区分火杀与雷杀；不染色插画。 */
+.sgs-card[data-nature="fire"] .card-name {
+  color: #8f1f1f;
+  box-shadow: inset 0 -1px 0 rgba(143, 31, 31, 0.55);
+}
+.sgs-card[data-nature="thunder"] .card-name {
+  color: #173a73;
+  box-shadow: inset 0 -1px 0 rgba(23, 58, 115, 0.55);
+}
+.sgs-card[data-nature="fire"] .card-type-hint { color: rgba(143, 31, 31, 0.72); }
+.sgs-card[data-nature="thunder"] .card-type-hint { color: rgba(23, 58, 115, 0.72); }
+.sgs-card .card-nature-mark {
+  position: absolute;
+  right: 4cqw;
+  bottom: 3.8cqw;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 13cqw;
+  height: 13cqw;
+  border-radius: 50%;
+  font-family: var(--font-title);
+  font-size: 7.6cqw;
+  font-weight: 800;
+  line-height: 1;
+  background: rgba(244, 235, 215, 0.86);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+.sgs-card .card-nature-mark.fire {
+  color: #8f1f1f;
+  border: 1px solid rgba(143, 31, 31, 0.7);
+}
+.sgs-card .card-nature-mark.thunder {
+  color: #173a73;
+  border: 1px solid rgba(23, 58, 115, 0.7);
+}
+
 .sgs-card .card-order {
   position: absolute;
   top: 3cqw;
@@ -4766,11 +4804,12 @@ textarea {
 }
 .chain-layer {
   position: absolute;
-  left: -10%;
-  width: 120%;
-  top: 50%;
+  left: 0;
+  width: 100%;
+  top: 61%;
+  height: 13.5%;
   opacity: 0;
-  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(0.9) scaleY(0.9);
+  transform: translate3d(0, -50%, 0) scaleX(0.94);
   transform-origin: center center;
   transition: opacity 0.34s ease, transform 0.46s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: opacity, transform;
@@ -4779,29 +4818,27 @@ textarea {
 .chain-layer svg {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
   overflow: visible;
-  filter: drop-shadow(0 3px 2.5px rgba(0, 0, 0, 0.78)) drop-shadow(0 0 2px rgba(185, 215, 232, 0.2));
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.55)) drop-shadow(0 0 1.5px rgba(160, 205, 215, 0.18));
   pointer-events: none;
 }
 .chain-ghost svg,
 .chain-untie-ghost svg {
-  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.55));
+  filter: drop-shadow(0 1.5px 1.5px rgba(0, 0, 0, 0.45));
 }
 .seat.chained .chain-solid,
 .hero-self.chained .chain-solid {
   opacity: 1;
-  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1) scaleY(1);
+  transform: translate3d(0, -50%, 0) scaleX(1);
 }
 .seat.chained.chain-lock-enter .chain-solid,
 .hero-self.chained.chain-lock-enter .chain-solid {
-  animation: chainLockIn 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: chainLockIn 0.46s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.chain-ghost {
-  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1.02) scaleY(1.02);
-}
+.chain-ghost,
 .chain-untie-ghost {
-  transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1.02) scaleY(1.02);
+  transform: translate3d(0, -50%, 0) scaleX(1.01);
 }
 .seat.chain-preview .chain-ghost,
 .hero-self.chain-preview .chain-ghost {
@@ -4818,7 +4855,7 @@ textarea {
 .chain-caption {
   position: absolute;
   left: 50%;
-  top: 58%;
+  top: 47%;
   z-index: 4;
   transform: translate3d(-50%, 4px, 0);
   padding: 1px 7px;
@@ -4857,33 +4894,30 @@ textarea {
 }
 .chain-out-ghost .chain-layer {
   opacity: 1;
-  animation: chainFadeOut 0.46s ease forwards;
+  animation: chainFadeOut 0.44s ease forwards;
 }
 @keyframes chainLockIn {
   0% {
     opacity: 0;
-    transform: translate3d(0, -50%, 0) rotate(-17deg) scaleX(1.34) scaleY(0.74);
+    transform: translate3d(0, -50%, 0) scaleX(1.18);
   }
-  52% {
+  55% {
     opacity: 1;
-    transform: translate3d(0, -50%, 0) rotate(-8deg) scaleX(0.96) scaleY(1.05);
-  }
-  78% {
-    transform: translate3d(0, -50%, 0) rotate(-10.8deg) scaleX(1.015) scaleY(0.99);
+    transform: translate3d(0, -50%, 0) scaleX(0.985);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1) scaleY(1);
+    transform: translate3d(0, -50%, 0) scaleX(1);
   }
 }
 @keyframes chainFadeOut {
   0% {
     opacity: 1;
-    transform: translate3d(0, -50%, 0) rotate(-10deg) scaleX(1) scaleY(1);
+    transform: translate3d(0, -50%, 0) scaleX(1);
   }
   100% {
     opacity: 0;
-    transform: translate3d(0, -50%, 0) rotate(-7deg) scaleX(0.92) scaleY(0.96);
+    transform: translate3d(0, -50%, 0) scaleX(0.94);
   }
 }
 

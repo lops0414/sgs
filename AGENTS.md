@@ -92,7 +92,8 @@
 ### 5.3 CSS 与视觉风格
 - 延续暗墨金古风设计令牌（`--gold-bright`、`--ink`、`--shadow-md` 等），类名使用语义化 kebab-case；优先复用现有组件类，不重复造样式。
 - 动态几何只通过 CSS 自定义属性（如 `--tx`、`--ty`、`--card-w`）或 `transform` 驱动；禁止用 JS 逐帧写 `left/top/width/height` 做动画。
-- **严禁对卡牌插画使用 `hue-rotate` / `sepia` / `saturate` 等染色滤镜**；属性杀必须加载独立原图，所有手牌共用宣纸羽化遮罩 + `mix-blend-mode: multiply` 质感。
+- **严禁对卡牌插画使用 `hue-rotate` / `sepia` / `saturate` 等染色滤镜**；属性杀必须使用本地无名杀官方素材（当前为 `sha.png` 原图 + 官方属性牌名色/微标，禁止拿闪电/火攻等其他牌图顶包），所有手牌共用宣纸羽化遮罩 + `mix-blend-mode: multiply` 质感。
+- **横置铁索必须严格水平横跨角色框**（`0deg`、高度约角色框 12%~16%、纤细暗银/青铁金属质感、位于中下部避开人脸），禁止斜向或粗笨黑灰圆环；选目标虚影复用同一条水平铁链。
 - 交互控件必须有可见焦点/悬停反馈与 ARIA 语义（如手牌 `role="button"`、`aria-pressed`、键盘 Enter/Space 可操作）；覆盖层与装饰 SVG 必须 `aria-hidden="true"` 且不拦截点击。
 
 ### 5.4 前端验收（每次改动必跑）

@@ -8,7 +8,7 @@
 仅复制：
   * 标准版 25 名 + 风火林山 32 名扩展武将立绘 -> web/assets/generals/<engine general id>.jpg
   * 标准版 + 军争篇卡牌图 -> web/assets/cards/<noname card key>.png
-  * 火杀 / 雷杀独立水墨原图（本地无名杀 liehuo.png / tianlei.png 原样复制为 sha_fire.png / sha_thunder.png）
+  * 火杀 / 雷杀官方基础原图（本地无名杀 sha.png 原样复制为 sha_fire.png / sha_thunder.png；官方以牌名色/描边区分属性）
   * 古风牌桌背景 -> web/assets/bg/table_bg.jpg（含备选 table_bg_alt.jpg）
 
 文件命名与引擎的 general.id / 牌名映射（web/asset_map.js）一一对应，
@@ -86,7 +86,7 @@ GENERALS = {
 }
 
 # 无名杀 image/card 下的卡牌键名（标准版 + 军争篇）。
-# 属性杀不在这里复用 sha.png：见下方 ELEMENTAL_CARD_ART（本地无名杀独立水墨原图）。
+# 属性杀使用本地无名杀官方 sha.png 底图（见下方 ELEMENTAL_CARD_ART），不拿其他牌图顶包。
 CARD_KEYS = [
     # 基本牌
     "sha", "shan", "tao", "jiu",
@@ -105,13 +105,14 @@ CARD_KEYS = [
     "dilu", "jueying", "zhuahuang",
 ]
 
-# 本地无名杀 image/card 下没有名为 sha_fire/sha_thunder 的文件；
-# liehuo.png（烈火）与 tianlei.png（天雷）是本地无名杀中与 sha.png 同规格的独立卡牌插画。
-# 这里按原字节复制为前端语义化文件名，web/app.js 依卡牌 nature === "fire"/"thunder" 精确加载，
-# 不做任何染色滤镜、不重绘。
+# 本地无名杀 image/card 下没有独立的 sha_fire/sha_thunder 文件；
+# noname 源码（library/element/card.js、ui/create/index.js）在 sha 带 fire/thunder nature 时
+# 默认仍加载 image/card/sha.png，并通过 .card.fullskin.fire/.thunder 的牌名色与描边区分。
+# 这里将官方 sha.png 原字节复制为语义化文件名，前端按 nature 加载并复刻官方牌名色/微标，
+# 不拿其他牌图顶包、不做染色滤镜、不重绘。
 ELEMENTAL_CARD_ART = {
-    "sha_fire": "liehuo",
-    "sha_thunder": "tianlei",
+    "sha_fire": "sha",
+    "sha_thunder": "sha",
 }
 
 # 无名杀 image/background 下的古风暗调桌面背景：
