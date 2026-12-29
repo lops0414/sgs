@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-inlineink2';
+const ASSET_VERSION = '20261229-hoverfix';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -95,6 +95,7 @@ class GameState {
       pending: null,
       selectedCards: [],
       selectedTargets: [],
+      suppressedHoverCardId: null,
       arrangeTop: [],
       arrangeBottom: [],
       pickerSel: [],
@@ -145,6 +146,7 @@ class GameState {
     this.armedSkill = null;
     this.pickerSel = [];
     this.pickerReqId = '';
+    this.suppressedHoverCardId = null;
   }
 
   resetEventPump() {
@@ -3119,6 +3121,13 @@ function createEquipSlotEl(slot) {
     ev.preventDefault();
     onEquipSlotClick(slot.key);
   });
+  el.addEventListener('pointerenter', () => {
+    if (state.suppressedHoverCardId !== null) clearSuppressedHoverCard();
+  });
+  el.addEventListener('pointerleave', () => {
+    const raw = el.dataset.cardId;
+    if (raw !== undefined && state.suppressedHoverCardId === Number(raw)) clearSuppressedHoverCard();
+  });
   return el;
 }
 
@@ -3513,6 +3522,7 @@ function equipSlotIsSelectable(card, slot, ctx) {
 
 // 只切换 class / ARIA，不重建节点：选中微偏移与金色角标由 CSS transform / opacity 完成。
 function applyEquipSlotStates() {
+  syncCardSelectionContainers();
   const ctx = equipSelectionContext();
   const selecting = Boolean(ctx && ctx.allowed);
   const pend = state.pending;
@@ -3524,7 +3534,7 @@ function applyEquipSlotStates() {
     const el = entry.el;
     const card = entry.card || null;
     if (!card) {
-      el.classList.remove('equip-selectable', 'equip-selected', 'equip-locked');
+      el.classList.remove('equip-selectable', 'equip-selected', 'equip-locked', 'hover-suppressed');
       continue;
     }
     const info = slot.key === 'weapon' ? weaponSkillInfo(card) : null;
@@ -3536,6 +3546,7 @@ function applyEquipSlotStates() {
     el.classList.toggle('equip-selectable', selectable);
     el.classList.toggle('equip-selected', selected);
     el.classList.toggle('equip-locked', locked);
+    el.classList.toggle('hover-suppressed', state.suppressedHoverCardId === card.id);
     if (el.tagName !== 'BUTTON') {
       if (selectable) {
         el.setAttribute('role', 'button');
@@ -3553,6 +3564,54 @@ let handLayoutRaf = 0;
 let handResizeObserver = null;
 let handFresh = true; // 首次落位（开局/进入或退出回放后的第一份手牌）直接到位，后续新增牌播放滑入
 const handCardEls = new Map(); // cardId -> { id, el, hovered, entering, card }（Keyed 持久化 DOM 映射）
+
+// 当前是否处于需要点选卡牌的交互态：技能选牌 / 弃牌 / 火攻弃牌 / 手牌或装备区已有选中牌。
+function isCardSelectingState() {
+  if (state.replay.active || !state.pending || !isHumanPending()) return false;
+  if (state.selectedCards.length > 0 || state.armedSkill) return true;
+  const kind = state.pending.kind;
+  if (kind === 'play_action' || kind === 'arrange_top') return false;
+  if (kind === 'discard' || kind === 'choose_cards') {
+    if (pickerSpec(state.pending)) return false;
+    return true;
+  }
+  return kind === 'ask_card' || kind === 'ask_wuxie';
+}
+
+// 状态驱动的选牌容器类：手牌区与装备区共享同一份选牌态，CSS 据此分离 hover 与 selected。
+function syncCardSelectionContainers() {
+  const selecting = isCardSelectingState();
+  for (const id of ['hand-area', 'selfEquips', 'selfZone']) {
+    const el = $(id);
+    if (el) el.classList.toggle('is-selecting-cards', selecting);
+  }
+}
+
+// 反选瞬间的 hover 抑制：仅记录一个 cardId，局部/全量重绘后依然准确。
+function setSuppressedHoverCard(cardId) {
+  state.suppressedHoverCardId = cardId === null || cardId === undefined ? null : Number(cardId);
+  syncSuppressedHoverClasses();
+}
+
+function clearSuppressedHoverCard() {
+  if (state.suppressedHoverCardId === null) return;
+  state.suppressedHoverCardId = null;
+  syncSuppressedHoverClasses();
+}
+
+function syncSuppressedHoverClasses() {
+  const id = state.suppressedHoverCardId;
+  for (const [cardId, entry] of handCardEls.entries()) {
+    if (!entry || !entry.el) continue;
+    entry.el.classList.toggle('hover-suppressed', id !== null && Number(cardId) === id);
+  }
+  for (const entry of equipSlotEls.values()) {
+    if (!entry || !entry.el) continue;
+    const raw = entry.card ? entry.card.id : entry.el.dataset.cardId;
+    const cid = raw === undefined || raw === null || raw === '' ? null : Number(raw);
+    entry.el.classList.toggle('hover-suppressed', id !== null && cid === id);
+  }
+}
 
 function scheduleHandLayout() {
   if (handLayoutRaf) return;
@@ -3577,15 +3636,14 @@ function resetHandDom() {
   handFresh = true;
 }
 
-// 悬停 / 选中上浮：统一写入 --ty（未选中 0，悬停或选中 -14px），由 CSS transform 过渡平滑位移
+// 纵向抬升仅归属已选中：--ty = -16px（未选中恒为 0px，悬停仅由 CSS 微亮/淡金边提示）。
+// 反选后的 hover 抑制同样由状态驱动，局部/全量重绘后仍保持 .hover-suppressed。
 function updateHandLift(entry) {
   if (!entry || !entry.el) return;
-  const handEl = $('hand');
   const el = entry.el;
   const selected = state.selectedCards.includes(entry.id);
-  const readonly = !!(handEl && handEl.classList.contains('readonly'));
-  const hovering = Boolean(entry.hovered && !readonly && !el.classList.contains('card-disabled'));
-  el.style.setProperty('--ty', selected || hovering ? '-14px' : '0px');
+  el.style.setProperty('--ty', selected ? '-16px' : '0px');
+  el.classList.toggle('hover-suppressed', state.suppressedHoverCardId === entry.id);
 }
 
 // 动态紧凑布局：自动居中 + 牌多时负间距叠放；统一写入 --tx，CSS transform 过渡负责平滑位移
@@ -3667,6 +3725,7 @@ function renderHand() {
   }
   const readonly = display.mode === 'view' || display.mode === 'empty' || !enabledCount;
   handEl.classList.toggle('readonly', readonly);
+  syncCardSelectionContainers();
 
   // 2) 已不在手牌中的旧牌：不清空容器，仅逐张上浮渐隐后销毁
   for (const [id, entry] of Array.from(handCardEls.entries())) {
@@ -3707,10 +3766,13 @@ function renderHand() {
       });
       el.addEventListener('pointerenter', () => {
         created.hovered = true;
+        // 移入另一张牌（或重新移入）即恢复普通悬停反馈。
+        if (state.suppressedHoverCardId !== null) clearSuppressedHoverCard();
         updateHandLift(created);
       });
       el.addEventListener('pointerleave', () => {
         created.hovered = false;
+        if (state.suppressedHoverCardId === created.id) clearSuppressedHoverCard();
         updateHandLift(created);
       });
       handCardEls.set(card.id, created);
@@ -3753,6 +3815,8 @@ function renderHand() {
     const orderIdx = display.mode === 'arrange_top' ? state.arrangeTop.indexOf(card.id) + 1 : 0;
     const st = handCardState(card.id, display);
     el.classList.toggle('selected', selected);
+    el.classList.toggle('selectable', display.interactive && !readonly && (!st.disabled || selected));
+    el.classList.toggle('hover-suppressed', state.suppressedHoverCardId === card.id);
     el.classList.toggle('playable', st.playable && !st.disabled && !selected);
     el.classList.toggle('card-disabled', st.disabled && !selected);
     el.classList.toggle('readonly', readonly);
@@ -3801,6 +3865,7 @@ function syncHandStates() {
   }
   const readonly = display.mode === 'view' || display.mode === 'empty' || !enabledCount;
   if (handEl) handEl.classList.toggle('readonly', readonly);
+  syncCardSelectionContainers();
   for (const card of display.cards) {
     const entry = handCardEls.get(card.id);
     if (!entry) continue;
@@ -3808,6 +3873,8 @@ function syncHandStates() {
     const selected = state.selectedCards.includes(card.id);
     const st = handCardState(card.id, display);
     el.classList.toggle('selected', selected);
+    el.classList.toggle('selectable', display.interactive && !readonly && (!st.disabled || selected));
+    el.classList.toggle('hover-suppressed', state.suppressedHoverCardId === card.id);
     el.classList.toggle('playable', st.playable && !st.disabled && !selected);
     el.classList.toggle('card-disabled', st.disabled && !selected);
     el.classList.toggle('readonly', readonly);
@@ -3892,6 +3959,7 @@ function clearSelection() {
   state.arrangeTop = [];
   state.arrangeBottom = [];
   state.armedSkill = null;
+  state.suppressedHoverCardId = null;
   syncSelectionUi();
 }
 
@@ -4907,6 +4975,7 @@ function onWeaponSlotClick(skillId) {
     // 武器主动技能选项：用装备牌名覆盖引擎技能 id（如 zhangba → 丈八蛇矛），提示文案统一显示中文武器名
     state.armedSkill = { ...option, skillName: weaponName, conversion: false };
     state.selectedCards = [];
+    state.suppressedHoverCardId = null;
     state.selectedTargets = [];
     state.arrangeTop = [];
     state.arrangeBottom = [];
@@ -4977,15 +5046,18 @@ function onCardClick(cardId, mode) {
           const idx = state.selectedCards.indexOf(cardId);
           if (idx >= 0) {
             state.selectedCards.splice(idx, 1);
+            state.suppressedHoverCardId = cardId;
           } else if (state.selectedCards.length >= rc.max) {
             if (rc.max <= 1) {
               state.selectedCards = [cardId];
+              state.suppressedHoverCardId = null;
             } else {
         showToast(`最多选择 ${rc.max} 张牌`, 'error');
               return;
             }
           } else {
             state.selectedCards.push(cardId);
+            state.suppressedHoverCardId = null;
           }
           if (sk.conversion) state.selectedTargets = [];
           syncSelectionUi();
@@ -4995,8 +5067,13 @@ function onCardClick(cardId, mode) {
         state.armedSkill = null;
       }
       const idx = state.selectedCards.indexOf(cardId);
-      if (idx >= 0) state.selectedCards.splice(idx, 1);
-      else state.selectedCards = [cardId];
+      if (idx >= 0) {
+        state.selectedCards.splice(idx, 1);
+        state.suppressedHoverCardId = cardId;
+      } else {
+        state.selectedCards = [cardId];
+        state.suppressedHoverCardId = null;
+      }
       state.selectedTargets = [];
       syncSelectionUi();
       break;
@@ -5008,8 +5085,7 @@ function onCardClick(cardId, mode) {
         return;
       }
       toggleSelectedCard(cardId, maxCards);
-      syncHandStates();
-      renderActions();
+      syncSelectionUi();
       break;
     }
     case 'ask_wuxie': {
@@ -5024,15 +5100,13 @@ function onCardClick(cardId, mode) {
         return;
       }
       toggleSelectedCard(cardId, maxC);
-      syncHandStates();
-      renderActions();
+      syncSelectionUi();
       break;
     }
     case 'discard': {
       const maxC = Math.max(1, Number(pend.maxCards) || Number(pend.minCards) || 1);
       toggleSelectedCard(cardId, maxC);
-      syncHandStates();
-      renderActions();
+      syncSelectionUi();
       break;
     }
     case 'arrange_top': {
@@ -5052,12 +5126,14 @@ function toggleSelectedCard(cardId, maxCount) {
   const idx = state.selectedCards.indexOf(cardId);
   if (idx >= 0) {
     state.selectedCards.splice(idx, 1);
+    state.suppressedHoverCardId = cardId;
     return;
   }
   if (state.selectedCards.length >= maxCount) {
     state.selectedCards.shift();
   }
   state.selectedCards.push(cardId);
+  state.suppressedHoverCardId = null;
 }
 
 function onSeatClick(seat) {
