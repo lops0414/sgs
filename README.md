@@ -85,18 +85,18 @@ cmake --build build-wasm -j 4
 
 ```bash
 cd web
-python -m http.server 8765 --bind 0.0.0.0
+python -m http.server 8790 --bind 0.0.0.0
 ```
 
-然后通过浏览器访问：`http://127.0.0.1:8765/`。
+然后通过浏览器访问：`http://127.0.0.1:8790/`。
 
 ### 局域网访问
 
-同一 Wi-Fi / 局域网内的设备可访问 `http://<本机局域网 IP>:8765/`，例如 `http://192.168.3.52:8765/`。
+同一 Wi-Fi / 局域网内的设备可访问 `http://<本机局域网 IP>:8790/`，例如 `http://192.168.3.52:8790/`。
 
 - 启动静态服务器时不要使用 `--bind 127.0.0.1`，否则只监听回环地址，局域网设备无法连接；应使用 `--bind 0.0.0.0`（或省略 `--bind`）。
 - 确认本机与访问设备处于同一子网；可用 `ipconfig`（Windows）或 `ip addr` 查看局域网 IPv4 地址。
-- 如果 Windows 防火墙开启，需要允许所用 `python.exe` 或 TCP 8765 入站；也可改用已经被防火墙放行的 Python 解释器启动。
+- 如果 Windows 防火墙开启，需要允许所用 `python.exe` 或 TCP 8790 入站；也可改用已经被防火墙放行的 Python 解释器启动。
 - 修改前端资源后如遇浏览器缓存，可在设置或 URL 查询参数中刷新版本号（`web/app.js` 的 `ASSET_VERSION` 与 `web/index.html` 的资源查询串）。
 
 ### 前端架构
