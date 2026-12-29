@@ -1,8 +1,12 @@
 // ============================================================================
 // 三国杀 · 规则引擎 —— 浏览器前端（ES Module）
 //
-// 与 WASM 桥的约定：
-//   * 所有接口输入 / 输出都是 JSON 字符串，桥内部维护唯一的 Engine。
+// 架构（保持单文件 app.js）：
+//   * 服务类：GameState（对局/界面状态）、GameBridge（WASM 桥接适配）、SettingsStore（设置表单与本地持久化）。
+//   * 模板工具类：SgsTemplates（身份、判定角标、阶段、体力、牌堆等纯展示模板）。
+//   * 原生 Web Components（light DOM 复用全局设计系统与既有 DOM 测试契约）：
+//     <sgs-seat>、<sgs-card>、<sgs-event-feed>、<sgs-pile-badges>、<sgs-chain-overlay>。
+//   * WASM 桥：所有接口输入 / 输出都是 JSON 字符串，桥内部维护唯一的 Engine。
 //   * 引擎从不阻塞：每次需要决策时挂起协程，页面读取 pendingRequest，
 //     收集人类操作或让内置 AI（只读快照与请求）给出响应，再提交回去。
 //   * 事件流由引擎排队，页面用 requestAnimationFrame 分批消费，动画只改
@@ -14,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261228-chain2c';
+const ASSET_VERSION = '20261229-components';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -76,59 +80,84 @@ const LANE_MAX = 6; // 轨道同时最多展示 6 张，超出提前淘汰最左
 const laneCardEls = new Map(); // instanceId -> HTMLElement（出牌轨道 keyed DOM 映射）
 let laneSeq = 0;
 
-const state = {
-  bridge: null,
-  meta: null,
-  metaIndex: {
-    skillById: new Map(),
-    skillByName: new Map(),
-    cardByName: new Map(),
-  },
-  booted: false,
-  snapshot: null,
-  pending: null,
-  selectedCards: [],
-  selectedTargets: [],
-  arrangeTop: [],
-  arrangeBottom: [],
-  pickerSel: [],
-  pickerReqId: '',
-  armedSkill: null,
-  guesses: {},
-  skillEntries: [],
-  eventQueue: [],
-  lastEventAt: 0,
-  lastChainedSeats: {},
-  selfWasChained: false,
-  aiTimer: 0,
-  replayTimer: 0,
-  humanDeadline: 0,
-  humanTimerTotal: 0,
-  timerRaf: 0,
-  finishedShown: false,
-  feedOpen: true,
-  feedCount: 0,
-  laneEntries: [],
-  settings: {
-    players: 5,
-    seed: 20261227,
-    hero: '',
-    deckMode: 'military',
-    expansions: { wind: true, fire: true, forest: true, mountain: true },
-    timerLimited: false,
-    timerSeconds: 30,
-    aiDelay: 400,
-    liveSpeed: 1,
-  },
-  replay: {
-    active: false,
-    paused: false,
-    speed: 1,
-    cursor: 0,
-    total: 0,
-    text: '',
-  },
-};
+class GameState {
+  constructor() {
+    Object.assign(this, {
+      bridge: null,
+      meta: null,
+      metaIndex: {
+        skillById: new Map(),
+        skillByName: new Map(),
+        cardByName: new Map(),
+      },
+      booted: false,
+      snapshot: null,
+      pending: null,
+      selectedCards: [],
+      selectedTargets: [],
+      arrangeTop: [],
+      arrangeBottom: [],
+      pickerSel: [],
+      pickerReqId: '',
+      armedSkill: null,
+      guesses: {},
+      skillEntries: [],
+      eventQueue: [],
+      lastEventAt: 0,
+      lastChainedSeats: {},
+      selfWasChained: false,
+      aiTimer: 0,
+      replayTimer: 0,
+      humanDeadline: 0,
+      humanTimerTotal: 0,
+      timerRaf: 0,
+      finishedShown: false,
+      feedOpen: true,
+      feedCount: 0,
+      laneEntries: [],
+      settings: {
+        players: 5,
+        seed: 20261227,
+        hero: '',
+        deckMode: 'military',
+        expansions: { wind: true, fire: true, forest: true, mountain: true },
+        timerLimited: false,
+        timerSeconds: 30,
+        aiDelay: 400,
+        liveSpeed: 1,
+      },
+      replay: {
+        active: false,
+        paused: false,
+        speed: 1,
+        cursor: 0,
+        total: 0,
+        text: '',
+      },
+    });
+  }
+
+  resetSelection() {
+    this.selectedCards = [];
+    this.selectedTargets = [];
+    this.arrangeTop = [];
+    this.arrangeBottom = [];
+    this.armedSkill = null;
+    this.pickerSel = [];
+    this.pickerReqId = '';
+  }
+
+  resetEventPump() {
+    this.eventQueue = [];
+    this.lastEventAt = 0;
+  }
+
+  resetGuesses() {
+    this.guesses = {};
+  }
+}
+
+const state = new GameState();
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -158,6 +187,68 @@ function parseBridge(text) {
     return JSON.parse(text);
   } catch (err) {
     return { ok: false, error: '桥接返回了无法解析的数据' };
+  }
+}
+
+
+// WASM 桥接适配器：把 Emscripten embind 的 JSON 字符串接口收敛为强类型语义方法，
+// 对局/录像/场景等所有 raw 调用只通过本类进入。
+class GameBridge {
+  constructor(RawBridge) {
+    this.raw = new RawBridge();
+  }
+
+  meta() {
+    return parseBridge(this.raw.metaJson()) || {};
+  }
+
+  initGame(config) {
+    return parseBridge(this.raw.initGame(JSON.stringify(config)));
+  }
+
+  initScenario(scenarioJson) {
+    return parseBridge(this.raw.initScenarioJson(scenarioJson));
+  }
+
+  submit(response) {
+    return parseBridge(this.raw.submitResponseJson(JSON.stringify(response)));
+  }
+
+  snapshot() {
+    return parseNullable(this.raw.snapshotJson());
+  }
+
+  pending() {
+    return parseNullable(this.raw.pendingJson());
+  }
+
+  events() {
+    const parsed = parseBridge(this.raw.drainEventsJson());
+    return Array.isArray(parsed) ? parsed : [];
+  }
+
+  aiResponse() {
+    return parseBridge(this.raw.aiResponseJson());
+  }
+
+  defaultResponse() {
+    return parseBridge(this.raw.defaultResponseJson());
+  }
+
+  exportReplayText() {
+    return this.raw.exportReplayJson();
+  }
+
+  beginReplay(rawText) {
+    return parseBridge(this.raw.replayBeginJson(rawText));
+  }
+
+  stepReplay() {
+    return parseBridge(this.raw.replayStepJson(1));
+  }
+
+  leaveReplay() {
+    if (this.raw && typeof this.raw.leaveReplay === 'function') this.raw.leaveReplay();
   }
 }
 
@@ -260,153 +351,161 @@ function anyModalOpen() {
 // 设置持久化与表单
 // ---------------------------------------------------------------------------
 
-function loadSettings() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const saved = JSON.parse(raw);
-    if (!saved || typeof saved !== 'object') return;
-    for (const key of Object.keys(state.settings)) {
-      if (key in saved) state.settings[key] = saved[key];
+class SettingsStore {
+  constructor(gameState) {
+    this.state = gameState;
+  }
+
+  load() {
+    const s = this.state.settings;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved !== 'object') return;
+      for (const key of Object.keys(s)) {
+        if (key in saved) s[key] = saved[key];
+      }
+    } catch (err) {
+      /* localStorage 不可用时静默使用默认值 */
     }
-  } catch (err) {
-    /* localStorage 不可用时静默使用默认值 */
-  }
-  state.settings.players = Math.max(2, Math.min(8, Number(state.settings.players) || 5));
-  state.settings.seed = Number(state.settings.seed) >>> 0;
-  state.settings.hero = typeof state.settings.hero === 'string' ? state.settings.hero : '';
-  state.settings.deckMode = ['military', 'standard'].includes(state.settings.deckMode) ? state.settings.deckMode : 'military';
-  const exp = state.settings.expansions && typeof state.settings.expansions === 'object' ? state.settings.expansions : {};
-  state.settings.expansions = {
-    wind: exp.wind !== false,
-    fire: exp.fire !== false,
-    forest: exp.forest !== false,
-    mountain: exp.mountain !== false,
-  };
-  state.settings.timerSeconds = Math.max(5, Math.min(300, Number(state.settings.timerSeconds) || 30));
-  state.settings.timerLimited = Boolean(state.settings.timerLimited);
-  state.settings.aiDelay = Math.max(0, Math.min(1500, Number(state.settings.aiDelay) || 0));
-  state.settings.liveSpeed = [1, 2, 4].includes(Number(state.settings.liveSpeed)) ? Number(state.settings.liveSpeed) : 1;
-}
-
-function saveSettings() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.settings));
-  } catch (err) {
-    /* 忽略写入失败 */
-  }
-}
-
-function packToggleEnabled(pack) {
-  if (!pack || pack === 'standard') return true;
-  const ids = { wind: 'setWind', fire: 'setFire', forest: 'setForest', mountain: 'setMountain' };
-  const el = ids[pack] ? $(ids[pack]) : null;
-  if (el) return Boolean(el.checked);
-  return !state.settings.expansions || state.settings.expansions[pack] !== false;
-}
-
-function fillSettingsOptions() {
-  const playersSel = $('setPlayers');
-  playersSel.innerHTML = '';
-  const counts = (state.meta && state.meta.playerCounts) || [2, 3, 4, 5, 6, 7, 8];
-  for (const n of counts) {
-    const opt = document.createElement('option');
-    opt.value = String(n);
-    opt.textContent = `${n} 人`;
-    playersSel.appendChild(opt);
-  }
-
-  const heroSel = $('setHero');
-  heroSel.innerHTML = '';
-  const randomOpt = document.createElement('option');
-  randomOpt.value = '';
-  randomOpt.textContent = '随机武将';
-  heroSel.appendChild(randomOpt);
-  const generals = (state.meta && state.meta.generals) || [];
-  const kingdomOrder = ['魏', '蜀', '吴', '群'];
-  for (const kingdom of kingdomOrder) {
-    const group = document.createElement('optgroup');
-    group.label = `${kingdom}势力`;
-    for (const g of generals) {
-      if (g.kingdomName !== kingdom) continue;
-      if (!packToggleEnabled(g.pack || 'standard')) continue;
-      const opt = document.createElement('option');
-      opt.value = g.id;
-      opt.textContent = `${g.name} · ${g.maxHp} 体力 · ${g.title}`;
-      group.appendChild(opt);
-    }
-    if (group.children.length) heroSel.appendChild(group);
-  }
-}
-
-function syncFormFromSettings() {
-  const s = state.settings;
-  $('setPlayers').value = String(s.players);
-  $('setSeed').value = String(s.seed);
-  $('setHero').value = s.hero || '';
-  if ($('setWind')) $('setWind').checked = s.expansions.wind !== false;
-  if ($('setFire')) $('setFire').checked = s.expansions.fire !== false;
-  if ($('setForest')) $('setForest').checked = s.expansions.forest !== false;
-  if ($('setMountain')) $('setMountain').checked = s.expansions.mountain !== false;
-  if ($('setDeckMode')) $('setDeckMode').value = s.deckMode === 'standard' ? 'standard' : 'military';
-  $('setTimerLimited').checked = Boolean(s.timerLimited);
-  $('setTimerSeconds').value = String(s.timerSeconds);
-  $('setAiDelay').value = String(s.aiDelay);
-  $('aiDelayVal').textContent = `${s.aiDelay} ms`;
-  $('setLiveSpeed').value = String(s.liveSpeed);
-  updateHeroInfo();
-}
-
-function readFormToSettings() {
-  const s = state.settings;
-  s.players = Math.max(2, Math.min(8, Number($('setPlayers').value) || 5));
-  const seedRaw = Math.floor(Number($('setSeed').value));
-  s.seed = Number.isFinite(seedRaw) && seedRaw >= 0 ? seedRaw >>> 0 : 20261227;
-  s.hero = $('setHero').value || '';
-  s.deckMode = $('setDeckMode') && $('setDeckMode').value === 'standard' ? 'standard' : 'military';
-  if ($('setWind')) {
+    s.players = Math.max(2, Math.min(8, Number(s.players) || 5));
+    s.seed = Number(s.seed) >>> 0;
+    s.hero = typeof s.hero === 'string' ? s.hero : '';
+    s.deckMode = ['military', 'standard'].includes(s.deckMode) ? s.deckMode : 'military';
+    const exp = s.expansions && typeof s.expansions === 'object' ? s.expansions : {};
     s.expansions = {
-      wind: $('setWind').checked,
-      fire: $('setFire').checked,
-      forest: $('setForest').checked,
-      mountain: $('setMountain').checked,
+      wind: exp.wind !== false,
+      fire: exp.fire !== false,
+      forest: exp.forest !== false,
+      mountain: exp.mountain !== false,
     };
+    s.timerSeconds = Math.max(5, Math.min(300, Number(s.timerSeconds) || 30));
+    s.timerLimited = Boolean(s.timerLimited);
+    s.aiDelay = Math.max(0, Math.min(1500, Number(s.aiDelay) || 0));
+    s.liveSpeed = [1, 2, 4].includes(Number(s.liveSpeed)) ? Number(s.liveSpeed) : 1;
   }
-  s.timerLimited = Boolean($('setTimerLimited').checked);
-  s.timerSeconds = Math.max(5, Math.min(300, Math.floor(Number($('setTimerSeconds').value)) || 30));
-  s.aiDelay = Math.max(0, Math.min(1500, Math.floor(Number($('setAiDelay').value)) || 0));
-  s.liveSpeed = [1, 2, 4].includes(Number($('setLiveSpeed').value)) ? Number($('setLiveSpeed').value) : 1;
+
+  save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state.settings));
+    } catch (err) {
+      /* 忽略写入失败 */
+    }
+  }
+
+  packEnabled(pack) {
+    if (!pack || pack === 'standard') return true;
+    const ids = { wind: 'setWind', fire: 'setFire', forest: 'setForest', mountain: 'setMountain' };
+    const el = ids[pack] ? $(ids[pack]) : null;
+    if (el) return Boolean(el.checked);
+    return !this.state.settings.expansions || this.state.settings.expansions[pack] !== false;
+  }
+
+  fillOptions() {
+    const playersSel = $('setPlayers');
+    playersSel.innerHTML = '';
+    const counts = (this.state.meta && this.state.meta.playerCounts) || [2, 3, 4, 5, 6, 7, 8];
+    for (const n of counts) {
+      const opt = document.createElement('option');
+      opt.value = String(n);
+      opt.textContent = `${n} 人`;
+      playersSel.appendChild(opt);
+    }
+
+    const heroSel = $('setHero');
+    heroSel.innerHTML = '';
+    const randomOpt = document.createElement('option');
+    randomOpt.value = '';
+    randomOpt.textContent = '随机武将';
+    heroSel.appendChild(randomOpt);
+    const generals = (this.state.meta && this.state.meta.generals) || [];
+    const kingdomOrder = ['魏', '蜀', '吴', '群'];
+    for (const kingdom of kingdomOrder) {
+      const group = document.createElement('optgroup');
+      group.label = `${kingdom}势力`;
+      for (const g of generals) {
+        if (g.kingdomName !== kingdom) continue;
+        if (!this.packEnabled(g.pack || 'standard')) continue;
+        const opt = document.createElement('option');
+        opt.value = g.id;
+        opt.textContent = `${g.name} · ${g.maxHp} 体力 · ${g.title}`;
+        group.appendChild(opt);
+      }
+      if (group.children.length) heroSel.appendChild(group);
+    }
+  }
+
+  syncForm() {
+    const s = this.state.settings;
+    $('setPlayers').value = String(s.players);
+    $('setSeed').value = String(s.seed);
+    $('setHero').value = s.hero || '';
+    if ($('setWind')) $('setWind').checked = s.expansions.wind !== false;
+    if ($('setFire')) $('setFire').checked = s.expansions.fire !== false;
+    if ($('setForest')) $('setForest').checked = s.expansions.forest !== false;
+    if ($('setMountain')) $('setMountain').checked = s.expansions.mountain !== false;
+    if ($('setDeckMode')) $('setDeckMode').value = s.deckMode === 'standard' ? 'standard' : 'military';
+    $('setTimerLimited').checked = Boolean(s.timerLimited);
+    $('setTimerSeconds').value = String(s.timerSeconds);
+    $('setAiDelay').value = String(s.aiDelay);
+    $('aiDelayVal').textContent = `${s.aiDelay} ms`;
+    $('setLiveSpeed').value = String(s.liveSpeed);
+    this.updateHeroInfo();
+  }
+
+  readForm() {
+    const s = this.state.settings;
+    s.players = Math.max(2, Math.min(8, Number($('setPlayers').value) || 5));
+    const seedRaw = Math.floor(Number($('setSeed').value));
+    s.seed = Number.isFinite(seedRaw) && seedRaw >= 0 ? seedRaw >>> 0 : 20261227;
+    s.hero = $('setHero').value || '';
+    s.deckMode = $('setDeckMode') && $('setDeckMode').value === 'standard' ? 'standard' : 'military';
+    if ($('setWind')) {
+      s.expansions = {
+        wind: $('setWind').checked,
+        fire: $('setFire').checked,
+        forest: $('setForest').checked,
+        mountain: $('setMountain').checked,
+      };
+    }
+    s.timerLimited = Boolean($('setTimerLimited').checked);
+    s.timerSeconds = Math.max(5, Math.min(300, Math.floor(Number($('setTimerSeconds').value)) || 30));
+    s.aiDelay = Math.max(0, Math.min(1500, Math.floor(Number($('setAiDelay').value)) || 0));
+    s.liveSpeed = [1, 2, 4].includes(Number($('setLiveSpeed').value)) ? Number($('setLiveSpeed').value) : 1;
+  }
+
+  updateHeroInfo() {
+    const info = $('heroInfo');
+    if (!info) return;
+    const heroId = $('setHero') ? $('setHero').value : '';
+    const generals = (this.state.meta && this.state.meta.generals) || [];
+    if (!heroId) {
+      info.innerHTML = '<strong>随机武将</strong>：由随机种子决定你的武将；你固定坐在 0 号位（主公），其余位置由 AI 接管。';
+      return;
+    }
+    const g = generals.find((x) => x.id === heroId);
+    if (!g) {
+      info.textContent = '';
+      return;
+    }
+    const skills = g.skills
+      .map((sk) => `<div><strong>${esc(sk.name)}</strong>：${esc(sk.description)}</div>`)
+      .join('');
+    info.innerHTML =
+      `<div><strong>${esc(g.name)}</strong> · ${esc(g.kingdomName)} · ${esc(g.genderName)} · ${g.maxHp} 体力 · ${esc(g.title)}</div>${skills}`;
+  }
 }
 
-function updateHeroInfo() {
-  const info = $('heroInfo');
-  if (!info) return;
-  const heroId = $('setHero') ? $('setHero').value : '';
-  const generals = (state.meta && state.meta.generals) || [];
-  if (!heroId) {
-    info.innerHTML = '<strong>随机武将</strong>：由随机种子决定你的武将；你固定坐在 0 号位（主公），其余位置由 AI 接管。';
-    return;
-  }
-  const g = generals.find((x) => x.id === heroId);
-  if (!g) {
-    info.textContent = '';
-    return;
-  }
-  const skills = g.skills
-    .map((sk) => `<div><strong>${esc(sk.name)}</strong>：${esc(sk.description)}</div>`)
-    .join('');
-  info.innerHTML =
-    `<div><strong>${esc(g.name)}</strong> · ${esc(g.kingdomName)} · ${esc(g.genderName)} · ${g.maxHp} 体力 · ${esc(g.title)}</div>${skills}`;
-}
+const settingsStore = new SettingsStore(state);
 
 // ---------------------------------------------------------------------------
 // 启动与模块加载
 // ---------------------------------------------------------------------------
 
 async function boot() {
-  loadSettings();
+  settingsStore.load();
   bindUi();
-  ensureFeed();
   requestAnimationFrame(mainFrame);
   await initModuleAndGame();
 }
@@ -426,11 +525,11 @@ async function initModuleAndGame() {
     if (!instance || typeof instance.SgsBridge !== 'function') {
       throw new Error('WASM 模块缺少 SgsBridge 绑定');
     }
-    state.bridge = new instance.SgsBridge();
-    state.meta = parseBridge(state.bridge.metaJson());
+    state.bridge = new GameBridge(instance.SgsBridge);
+    state.meta = state.bridge.meta();
     buildMetaIndex();
-    fillSettingsOptions();
-    syncFormFromSettings();
+    settingsStore.fillOptions();
+    settingsStore.syncForm();
     state.booted = true;
     startNewGame();
   } catch (err) {
@@ -456,8 +555,8 @@ function bindUi() {
   $('btnSettings').addEventListener('click', openSettings);
   $('btnCloseSettings').addEventListener('click', () => closeModal('settingsModal'));
   $('btnStartGame').addEventListener('click', () => {
-    readFormToSettings();
-    saveSettings();
+    settingsStore.readForm();
+    settingsStore.save();
     closeModal('settingsModal');
     startNewGame();
   });
@@ -465,7 +564,7 @@ function bindUi() {
     const seed = Math.floor(Math.random() * 0xffffffff) >>> 0;
     $('setSeed').value = String(seed);
   });
-  $('setHero').addEventListener('change', updateHeroInfo);
+  $('setHero').addEventListener('change', () => settingsStore.updateHeroInfo());
   const packToggleKeys = { setWind: 'wind', setFire: 'fire', setForest: 'forest', setMountain: 'mountain' };
   for (const id of Object.keys(packToggleKeys)) {
     const el = $(id);
@@ -474,12 +573,12 @@ function bindUi() {
       state.settings.expansions[packToggleKeys[id]] = Boolean(el.checked);
       const currentHero = $('setHero').value;
       const currentPlayers = $('setPlayers').value;
-      fillSettingsOptions();
+      settingsStore.fillOptions();
       if (Array.from($('setPlayers').options).some((o) => o.value === currentPlayers)) $('setPlayers').value = currentPlayers;
       const still = Array.from($('setHero').options).some((o) => o.value === currentHero);
       $('setHero').value = still ? currentHero : '';
-      updateHeroInfo();
-      saveSettings();
+      settingsStore.updateHeroInfo();
+      settingsStore.save();
     });
   }
   $('setAiDelay').addEventListener('input', () => {
@@ -591,8 +690,8 @@ function bindUi() {
 
 function openSettings() {
   if (state.meta) {
-    fillSettingsOptions();
-    syncFormFromSettings();
+    settingsStore.fillOptions();
+    settingsStore.syncForm();
   }
   openModal('settingsModal');
 }
@@ -627,24 +726,19 @@ function startNewGame() {
     timerMode: s.timerLimited ? 'limited' : 'unlimited',
     turnTimeMs: Math.max(5, Number(s.timerSeconds) || 30) * 1000,
   };
-  const res = parseBridge(state.bridge.initGame(JSON.stringify(config)));
+  const res = state.bridge.initGame(config);
   if (!res || !res.ok) {
     showToast((res && res.error) || '开局失败', 'error');
     return;
   }
   state.finishedShown = false;
-  state.eventQueue = [];
-  state.lastEventAt = 0;
+  state.resetEventPump();
   state.snapshot = null;
   state.pending = null;
-  state.selectedCards = [];
-  state.selectedTargets = [];
-  state.arrangeTop = [];
-  state.arrangeBottom = [];
-  state.armedSkill = null;
-  state.guesses = {};
+  state.resetSelection();
+  state.resetGuesses();
   clearFlyLayer();
-  clearFeed();
+  if ($('eventFeed') && typeof $('eventFeed').clear === 'function') $('eventFeed').clear();
   resetReplayMeta();
   ingestEvents();
   refresh();
@@ -660,21 +754,16 @@ function loadScenarioForAutomation(scenarioJson) {
   state.replay.total = 0;
   $('replayBar').classList.add('hidden');
   closeModal('gameOverModal');
-  const res = parseBridge(state.bridge.initScenarioJson(JSON.stringify(scenarioJson)));
+  const res = state.bridge.initScenario(JSON.stringify(scenarioJson));
   if (!res || !res.ok) return res || { ok: false, error: '场景加载失败' };
   state.finishedShown = false;
-  state.eventQueue = [];
-  state.lastEventAt = 0;
+  state.resetEventPump();
   state.snapshot = null;
   state.pending = null;
-  state.selectedCards = [];
-  state.selectedTargets = [];
-  state.arrangeTop = [];
-  state.arrangeBottom = [];
-  state.armedSkill = null;
-  state.guesses = {};
+  state.resetSelection();
+  state.resetGuesses();
   clearFlyLayer();
-  clearFeed();
+  if ($('eventFeed') && typeof $('eventFeed').clear === 'function') $('eventFeed').clear();
   resetReplayMeta();
   ingestEvents();
   refresh();
@@ -701,8 +790,8 @@ function stopAllTimers() {
 
 function ingestEvents() {
   if (!state.bridge) return;
-  const events = parseBridge(state.bridge.drainEventsJson());
-  if (!Array.isArray(events)) return;
+  const events = state.bridge.events();
+  if (!events.length) return;
   for (const ev of events) state.eventQueue.push(ev);
 }
 
@@ -716,7 +805,7 @@ function advance(response) {
   state.humanDeadline = 0;
   $('timerTrack').classList.add('hidden');
   if (response) {
-    const res = parseBridge(state.bridge.submitResponseJson(JSON.stringify(response)));
+    const res = state.bridge.submit(response);
     if (res && res.ok === false) {
       showToast(res.error || '操作未被接受', 'error');
     }
@@ -727,23 +816,15 @@ function advance(response) {
 
 function refresh(snapshotOverride) {
   if (!state.bridge) return;
-  const snap = snapshotOverride !== undefined ? snapshotOverride : parseNullable(state.bridge.snapshotJson());
-  const pend = state.replay.active ? null : parseNullable(state.bridge.pendingJson());
+  const snap = snapshotOverride !== undefined ? snapshotOverride : state.bridge.snapshot();
+  const pend = state.replay.active ? null : state.bridge.pending();
   const previous = state.pending;
   const isNewRequest = !pend || !previous || pend.requestId !== previous.requestId || pend.player !== previous.player;
 
   state.snapshot = snap || null;
   state.pending = pend || null;
 
-  if (isNewRequest) {
-    state.selectedCards = [];
-    state.selectedTargets = [];
-    state.arrangeTop = [];
-    state.arrangeBottom = [];
-    state.armedSkill = null;
-    state.pickerSel = [];
-    state.pickerReqId = '';
-  }
+  if (isNewRequest) state.resetSelection();
   renderAll();
   if (state.replay.active) {
     scheduleReplayStep();
@@ -786,7 +867,7 @@ function scheduleNext() {
     const curSnap = state.snapshot;
     if (!cur || !curSnap || curSnap.finished) return;
     if (curSnap.humanSeat >= 0 && cur.player === curSnap.humanSeat) return;
-    const resp = parseBridge(state.bridge.aiResponseJson());
+    const resp = state.bridge.aiResponse();
     if (resp && resp.type) {
       advance(resp);
     } else {
@@ -858,7 +939,7 @@ function timerFrame(ts) {
       pend.player === snap.humanSeat
     ) {
       showToast('回合限时已到，按默认操作继续', 'error');
-      const resp = parseBridge(state.bridge.defaultResponseJson());
+      const resp = state.bridge.defaultResponse();
       if (resp && resp.type) advance(resp);
     }
     return;
@@ -870,22 +951,32 @@ function timerFrame(ts) {
 // 事件队列：requestAnimationFrame 批量消费 + 视觉反馈
 // ---------------------------------------------------------------------------
 
-function ensureFeed() {
-  const feed = $('eventFeed');
-  if (feed && !feed.dataset.ready) feed.dataset.ready = '1';
+// 战报流 Web Component：只负责条目渲染、上限裁剪、滚动与计数徽标同步。
+class SgsEventFeedElement extends HTMLElement {
+  appendEvent(ev) {
+    const item = document.createElement('div');
+    item.className = 'feed-item ' + (FEED_CLASS[ev.type] || 'ev-system');
+    item.textContent = ev.text || '';
+    this.appendChild(item);
+    while (this.children.length > FEED_LIMIT) this.removeChild(this.firstChild);
+    this.scrollTop = this.scrollHeight;
+    state.feedCount += 1;
+    this.updateCount();
+  }
+
+  clear() {
+    this.innerHTML = '';
+    state.feedCount = 0;
+    this.updateCount();
+  }
+
+  updateCount() {
+    const el = $('feedCount');
+    if (el) el.textContent = String(state.feedCount);
+  }
 }
 
-function updateFeedCount() {
-  const el = $('feedCount');
-  if (el) el.textContent = String(state.feedCount);
-}
-
-function clearFeed() {
-  const feed = $('eventFeed');
-  if (feed) feed.innerHTML = '';
-  state.feedCount = 0;
-  updateFeedCount();
-}
+customElements.define('sgs-event-feed', SgsEventFeedElement);
 
 function toggleFeed() {
   setFeedOpen(!state.feedOpen);
@@ -1019,19 +1110,6 @@ function mainFrame(ts) {
   }
 }
 
-function appendFeed(ev) {
-  const feed = $('eventFeed');
-  if (!feed) return;
-  const item = document.createElement('div');
-  item.className = 'feed-item ' + (FEED_CLASS[ev.type] || 'ev-system');
-  item.textContent = ev.text || '';
-  feed.appendChild(item);
-  while (feed.children.length > FEED_LIMIT) feed.removeChild(feed.firstChild);
-  feed.scrollTop = feed.scrollHeight;
-  state.feedCount += 1;
-  updateFeedCount();
-}
-
 // 三边自适应流式座位（左列 + 顶行 + 右列）：
 //   2 人(桌上1) 顶1；3 人(桌上2) 顶2；4 人 左1顶1右1；5 人 左1顶2右1；
 //   6 人 左1顶3右1；7 人 左1顶4右1；8 人 左1顶5右1。
@@ -1074,7 +1152,7 @@ function seatElFor(seat) {
 }
 
 function applyEvent(ev) {
-  appendFeed(ev);
+  if ($('eventFeed') && typeof $('eventFeed').appendEvent === 'function') $('eventFeed').appendEvent(ev);
   const snap = state.snapshot;
   if (!snap) return;
   switch (ev.type) {
@@ -1462,39 +1540,99 @@ function eventCardInfo(ev) {
   };
 }
 
-// 统一的实体卡牌内部 HTML：真实卡牌插画 + 左上角 DOM 花色点数角标（红/黑分明）+ 底部牌名
-function cardFaceHtml(card, opts) {
-  const o = opts || {};
-  const artUrl = cardArtUrl(card);
-  const corner =
-    `<span class="card-corner"><span class="card-rank">${esc(card.rankName || '')}</span>` +
-    `<span class="card-suit">${esc(card.suitSymbol || '')}</span></span>`;
-  return (
-    (artUrl
-      ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"${o.lazy ? ' loading="lazy"' : ''}></span>`
-      : '') +
-    corner +
-    `<span class="card-name">${esc(card.typeName || '牌')}</span>` +
-    `<span class="card-type-hint">${esc(o.typeHint || card.categoryName || '牌')}</span>` +
-    (o.orderIndex ? `<span class="card-order">${o.orderIndex}</span>` : '') +
-    (o.badge ? `<span class="card-badge">${esc(o.badge)}</span>` : '')
-  );
+// 卡牌 Web Component：手牌 / 出牌轨道 / 弃牌 / 选牌浮层共用同一牌面渲染与羽化水墨样式。
+class SgsCardElement extends HTMLElement {
+  constructor() {
+    super();
+    this._card = null;
+    this._opts = {};
+    this._rendered = false;
+  }
+
+  configure(card, opts = {}) {
+    this._card = card;
+    this._opts = opts;
+    this._rendered = false;
+    this.render();
+    return this;
+  }
+
+  connectedCallback() {
+    if (this._card && !this._rendered) this.render();
+  }
+
+  static create(card, opts = {}) {
+    return document.createElement('sgs-card').configure(card, opts);
+  }
+
+  static entity(card, opts = {}) {
+    return SgsCardElement.create(card, { ...opts, variant: 'played' });
+  }
+
+  static hand(card, opts = {}) {
+    return SgsCardElement.create(card, { ...opts, variant: 'hand' });
+  }
+
+  static picker(card) {
+    return SgsCardElement.create(card, { variant: 'picker' });
+  }
+
+  static faceHtml(card, opts = {}) {
+    const o = opts || {};
+    const artUrl = cardArtUrl(card);
+    const corner =
+      `<span class="card-corner"><span class="card-rank">${esc(card.rankName || '')}</span>` +
+      `<span class="card-suit">${esc(card.suitSymbol || '')}</span></span>`;
+    return (
+      (artUrl
+        ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"${o.lazy ? ' loading="lazy"' : ''}></span>`
+        : '') +
+      corner +
+      `<span class="card-name">${esc(card.typeName || '牌')}</span>` +
+      `<span class="card-type-hint">${esc(o.typeHint || card.categoryName || '牌')}</span>` +
+      (o.orderIndex ? `<span class="card-order">${o.orderIndex}</span>` : '') +
+      (o.badge ? `<span class="card-badge">${esc(o.badge)}</span>` : '')
+    );
+  }
+
+  render() {
+    const card = this._card;
+    if (!card) return;
+    const o = this._opts || {};
+    const variant = o.variant || 'played';
+    const isRed = card.suit === 1 || card.suit === 3;
+    const artUrl = cardArtUrl(card);
+    this.replaceChildren();
+    if (variant === 'hand') {
+      this.className = `sgs-card card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
+      this.dataset.id = String(card.id);
+      if (CATEGORY_KEYS[card.category]) this.dataset.category = CATEGORY_KEYS[card.category];
+      if (card.nature) this.dataset.nature = card.nature;
+      if (o.selected) this.classList.add('selected');
+      if (o.playable) this.classList.add('playable');
+      if (o.readonly) this.classList.add('readonly');
+      this.setAttribute('role', 'button');
+      this.tabIndex = 0;
+      this.title = `${card.label || card.typeName} ${card.desc || ''}`;
+      this.innerHTML = SgsCardElement.faceHtml(card, { orderIndex: o.orderIndex, lazy: true });
+    } else if (variant === 'picker') {
+      this.className = `sgs-card card picker-face ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
+      if (CATEGORY_KEYS[card.category]) this.dataset.category = CATEGORY_KEYS[card.category];
+      this.innerHTML = SgsCardElement.faceHtml(card, {});
+    } else {
+      this.className = `sgs-card card played-card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}${o.kind === 'discard' ? ' discard-card' : ''}`;
+      if (CATEGORY_KEYS[card.category]) this.dataset.category = CATEGORY_KEYS[card.category];
+      if (card.nature) this.dataset.nature = card.nature;
+      this.title = card.label || card.typeName || '';
+      this.innerHTML = SgsCardElement.faceHtml(card, { typeHint: o.typeHint, badge: o.badge });
+    }
+    const art = this.querySelector('.card-art');
+    if (art) art.addEventListener('error', () => this.classList.add('art-missing'));
+    this._rendered = true;
+  }
 }
 
-function makeEntityCardEl(card, opts) {
-  const o = opts || {};
-  const isRed = card.suit === 1 || card.suit === 3;
-  const artUrl = cardArtUrl(card);
-  const el = document.createElement('div');
-  el.className = `sgs-card card played-card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}${o.kind === 'discard' ? ' discard-card' : ''}`;
-  if (CATEGORY_KEYS[card.category]) el.dataset.category = CATEGORY_KEYS[card.category];
-  if (card.nature) el.dataset.nature = card.nature;
-  el.title = card.label || card.typeName || '';
-  el.innerHTML = cardFaceHtml(card, { typeHint: o.typeHint, badge: o.badge });
-  const art = el.querySelector('.card-art');
-  if (art) art.addEventListener('error', () => el.classList.add('art-missing'));
-  return el;
-}
+customElements.define('sgs-card', SgsCardElement);
 
 function laneHost() {
   return $('table-card-lane');
@@ -1604,7 +1742,7 @@ function syncLaneStatic(kind, list, clsName) {
     const cid = Number.isInteger(c.id) ? c.id : -1;
     if (cid >= 0 && liveIds.has(cid)) continue;
     if (state.laneEntries.some((e) => e.static && e.staticKind === kind && e.staticId === id)) continue;
-    const el = makeEntityCardEl(c, {});
+    const el = SgsCardElement.entity(c, {});
     el.classList.remove('played-card');
     el.classList.add('lane-card', 'reveal-card', 'lane-static');
     if (clsName) el.classList.add(clsName);
@@ -1671,7 +1809,7 @@ function enqueueEntityCard(opts) {
     const oldest = live.shift();
     if (oldest) finishLaneEntry(oldest);
   }
-  const el = makeEntityCardEl(opts.card, { kind: opts.kind, badge: opts.badge });
+  const el = SgsCardElement.entity(opts.card, { kind: opts.kind, badge: opts.badge });
   el.classList.add('lane-card', 'lane-flying');
   el.style.transition = 'none';
   el.style.opacity = '1';
@@ -2071,176 +2209,207 @@ function renderStatus() {
 }
 
 // 未知身份的对手右上角为可点击「猜测」按钮；已明置 / 阵亡 / 本人 / 终局显示真实身份且不可修改
-function guessRoleHtml(seat, g) {
-  const info = GUESS_ROLES[g];
-  if (info) {
-    return (
-      `<button type="button" class="seat-role guess g-${info.cls}" data-guess-seat="${seat}"` +
-      ` title="点击切换身份猜测（当前：${info.full}）" aria-label="身份猜测：${info.full}，点击切换">` +
-      `${info.short}<i class="guess-mark" aria-hidden="true">猜</i></button>`
-    );
-  }
-  return (
-    `<button type="button" class="seat-role guess g-unknown" data-guess-seat="${seat}"` +
-    ` title="未知身份 · 点击标记猜测（忠 / 反 / 内）" aria-label="身份未知，点击标记猜测">未知</button>`
-  );
-}
-
-function roleText(p, snap, humanSeat) {
-  if (p.roleRevealed || p.seat === humanSeat || !p.alive || snap.finished) {
-    return `<span class="seat-role ${ROLE_CLASS[p.role] || ''}">${esc(p.roleName)}</span>`;
-  }
-  return guessRoleHtml(p.seat, Number(state.guesses[p.seat]) || 0);
-}
-
-function cycleGuess(seat) {
-  const snap = state.snapshot;
-  const p = snap && snap.players ? snap.players[seat] : null;
-  if (!p || !snap || state.replay.active) return;
-  if (seat === snap.humanSeat || !p.alive || p.roleRevealed || snap.finished) return;
-  const next = ((Number(state.guesses[seat]) || 0) + 1) % 4;
-  if (next === 0) delete state.guesses[seat];
-  else state.guesses[seat] = next;
-  const el = document.querySelector(`.seat[data-seat="${seat}"] .seat-role`);
-  if (el) el.outerHTML = guessRoleHtml(seat, next);
-}
-
-// 判定区独立徽章：延时锦囊以圆形小图标（乐 / 兵 / 电）悬浮展示，悬停显示完整花色点数与牌名。
-function judgeBadgeChar(typeName) {
-  const t = String(typeName || '');
-  if (t.includes('乐')) return '乐';
-  if (t.includes('兵')) return '兵';
-  if (t.includes('闪电') || t === '电') return '电';
-  return t ? t.slice(0, 1) : '判';
-}
-
-function judgeBadgeKind(typeName) {
-  const t = String(typeName || '');
-  if (t.includes('乐')) return 'le';
-  if (t.includes('兵')) return 'bing';
-  if (t.includes('闪电') || t === '电') return 'dian';
-  return 'other';
-}
-
-function judgeBadgeHtml(c) {
-  const name = c.typeName || '判定牌';
-  const title = `${name} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
-  const desc = c.label && c.label !== title ? c.label : `延时锦囊 · ${title}`;
-  const kind = judgeBadgeKind(name);
-  return (
-    `<span class="judge-badge ${kind}" tabindex="0" role="img"` +
-    ` data-tip-title="${esc(title)}" data-tip-desc="${esc(desc)}"` +
-    ` aria-label="${esc(title)}">${esc(judgeBadgeChar(name))}</span>`
-  );
-}
-
+// 纯展示模板工具类：座位身份、判定角标、阶段提示、体力色阶与手牌数 HTML。
 const PHASE_KEYS = ['start', 'judge', 'draw', 'play', 'discard', 'end', 'finish'];
 
-function phaseInfo(snap) {
-  if (!snap || snap.finished || state.replay.active) return null;
-  const idx = Number(snap.phase);
-  const key = Number.isInteger(idx) && idx >= 0 && idx < PHASE_KEYS.length ? PHASE_KEYS[idx] : 'play';
-  return { key, name: snap.phaseName || '出牌阶段', seat: snap.currentPlayer };
-}
-
-function phaseChipHtml(p, snap) {
-  const info = phaseInfo(snap);
-  if (!info || !p || !p.alive || p.seat !== info.seat) return '';
-  return `<div class="seat-phase" data-phase="${info.key}" role="status">${esc(info.name)}</div>`;
-}
-
-// 官方动态血色：1 血及以下警示红 / 2 血或半血以下金黄 / 其余健康翠绿
-function hpStateClass(hp, maxHp) {
-  const cur = Math.max(0, Number(hp) || 0);
-  const max = Math.max(1, Number(maxHp) || 1);
-  if (cur <= 1) return 'hp-critical';
-  if (cur === 2 || cur / max <= 0.5) return 'hp-warn';
-  return 'hp-healthy';
-}
-
-function seatHtml(p, snap, humanSeat) {
-  const kg = KINGDOM_CLASS[p.kingdom] || 'kg-qun';
-  const pips = [];
-  for (let i = 0; i < p.maxHp; i += 1) {
-    pips.push(`<span class="pip${i < p.hp ? '' : ' lost'}"></span>`);
+class SgsTemplates {
+  static guessRoleHtml(seat, g) {
+    const info = GUESS_ROLES[g];
+    if (info) {
+      return (
+        `<button type="button" class="seat-role guess g-${info.cls}" data-guess-seat="${seat}"` +
+        ` title="点击切换身份猜测（当前：${info.full}）" aria-label="身份猜测：${info.full}，点击切换">` +
+        `${info.short}<i class="guess-mark" aria-hidden="true">猜</i></button>`
+      );
+    }
+    return (
+      `<button type="button" class="seat-role guess g-unknown" data-guess-seat="${seat}"` +
+      ` title="未知身份 · 点击标记猜测（忠 / 反 / 内）" aria-label="身份未知，点击标记猜测">未知</button>`
+    );
   }
-  const equips = (p.equips || [])
-    .map((c) => {
-      const cat = c.category === 4 ? 'armor' : c.category >= 5 ? 'horse' : 'weapon';
-      const label = `${c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
-      return `<span class="equip-chip ${cat}" title="${esc(c.label || label)}">${esc(c.typeName || '')}</span>`;
-    })
-    .join('');
-  const judges = (p.judgeZone || []).map((c) => judgeBadgeHtml(c)).join('');
-  const skills = (p.skillNames || [])
-    .map((n, i) => {
-      const sid = (p.skillIds || [])[i] || '';
-      const meta = skillMeta(sid, n);
-      return `<span class="skill-chip" tabindex="0" data-tip-title="${esc(n)}" data-tip-desc="${esc(meta.desc || '')}">${esc(n)}</span>`;
-    })
-    .join('');
-  const flags = [];
-  if (!p.alive) flags.push('<span class="seat-flag dead-flag">阵亡</span>');
-  const rangeChip =
-    p.alive && Number(p.attackRange) > 1
-      ? `<span class="seat-range" title="攻击范围 ${p.attackRange}">攻 ${p.attackRange}</span>`
-      : '';
 
-  return `
-    <div class="seat-card">
-      <img class="seat-art" alt="" draggable="false" loading="lazy">
-      <div class="seat-scrim" aria-hidden="true"></div>
-      <div class="chain-overlay" aria-hidden="true">${chainOverlayInnerHtml('seat-' + p.seat)}</div>
-      <div class="pile-badges">${pileBadgeSpans(p)}</div>
-      <div class="seat-head">
-        <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
-        <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
+  static roleText(p, snap, humanSeat) {
+    if (p.roleRevealed || p.seat === humanSeat || !p.alive || snap.finished) {
+      return `<span class="seat-role ${ROLE_CLASS[p.role] || ''}">${esc(p.roleName)}</span>`;
+    }
+    return SgsTemplates.guessRoleHtml(p.seat, Number(state.guesses[p.seat]) || 0);
+  }
+
+  static cycleGuess(seat) {
+    const snap = state.snapshot;
+    const p = snap && snap.players ? snap.players[seat] : null;
+    if (!p || !snap || state.replay.active) return;
+    if (seat === snap.humanSeat || !p.alive || p.roleRevealed || snap.finished) return;
+    const next = ((Number(state.guesses[seat]) || 0) + 1) % 4;
+    if (next === 0) delete state.guesses[seat];
+    else state.guesses[seat] = next;
+    const el = document.querySelector(`.seat[data-seat="${seat}"] .seat-role`);
+    if (el) el.outerHTML = SgsTemplates.guessRoleHtml(seat, next);
+  }
+
+
+  static judgeBadgeChar(typeName) {
+    const t = String(typeName || '');
+    if (t.includes('乐')) return '乐';
+    if (t.includes('兵')) return '兵';
+    if (t.includes('闪电') || t === '电') return '电';
+    return t ? t.slice(0, 1) : '判';
+  }
+
+  static judgeBadgeKind(typeName) {
+    const t = String(typeName || '');
+    if (t.includes('乐')) return 'le';
+    if (t.includes('兵')) return 'bing';
+    if (t.includes('闪电') || t === '电') return 'dian';
+    return 'other';
+  }
+
+  static judgeBadgeHtml(c) {
+    const name = c.typeName || '判定牌';
+    const title = `${name} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
+    const desc = c.label && c.label !== title ? c.label : `延时锦囊 · ${title}`;
+    const kind = SgsTemplates.judgeBadgeKind(name);
+    return (
+      `<span class="judge-badge ${kind}" tabindex="0" role="img"` +
+      ` data-tip-title="${esc(title)}" data-tip-desc="${esc(desc)}"` +
+      ` aria-label="${esc(title)}">${esc(SgsTemplates.judgeBadgeChar(name))}</span>`
+    );
+  }
+
+  static phaseInfo(snap) {
+    if (!snap || snap.finished || state.replay.active) return null;
+    const idx = Number(snap.phase);
+    const key = Number.isInteger(idx) && idx >= 0 && idx < PHASE_KEYS.length ? PHASE_KEYS[idx] : 'play';
+    return { key, name: snap.phaseName || '出牌阶段', seat: snap.currentPlayer };
+  }
+
+  static phaseChipHtml(p, snap) {
+    const info = SgsTemplates.phaseInfo(snap);
+    if (!info || !p || !p.alive || p.seat !== info.seat) return '';
+    return `<div class="seat-phase" data-phase="${info.key}" role="status">${esc(info.name)}</div>`;
+  }
+
+  // 官方动态血色：1 血及以下警示红 / 2 血或半血以下金黄 / 其余健康翠绿
+  static hpStateClass(hp, maxHp) {
+    const cur = Math.max(0, Number(hp) || 0);
+    const max = Math.max(1, Number(maxHp) || 1);
+    if (cur <= 1) return 'hp-critical';
+    if (cur === 2 || cur / max <= 0.5) return 'hp-warn';
+    return 'hp-healthy';
+  }
+
+
+  static handCountHtml(n) {
+    return `<span class="hc-icon" aria-hidden="true"></span><strong class="hc-num">${esc(n == null ? 0 : n)}</strong>`;
+  }
+  static seatHtml(p, snap, humanSeat) {
+    const kg = KINGDOM_CLASS[p.kingdom] || 'kg-qun';
+    const pips = [];
+    for (let i = 0; i < p.maxHp; i += 1) {
+      pips.push(`<span class="pip${i < p.hp ? '' : ' lost'}"></span>`);
+    }
+    const equips = (p.equips || [])
+      .map((c) => {
+        const cat = c.category === 4 ? 'armor' : c.category >= 5 ? 'horse' : 'weapon';
+        const label = `${c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
+        return `<span class="equip-chip ${cat}" title="${esc(c.label || label)}">${esc(c.typeName || '')}</span>`;
+      })
+      .join('');
+    const judges = (p.judgeZone || []).map((c) => SgsTemplates.judgeBadgeHtml(c)).join('');
+    const skills = (p.skillNames || [])
+      .map((n, i) => {
+        const sid = (p.skillIds || [])[i] || '';
+        const meta = skillMeta(sid, n);
+        return `<span class="skill-chip" tabindex="0" data-tip-title="${esc(n)}" data-tip-desc="${esc(meta.desc || '')}">${esc(n)}</span>`;
+      })
+      .join('');
+    const flags = [];
+    if (!p.alive) flags.push('<span class="seat-flag dead-flag">阵亡</span>');
+    const rangeChip =
+      p.alive && Number(p.attackRange) > 1
+        ? `<span class="seat-range" title="攻击范围 ${p.attackRange}">攻 ${p.attackRange}</span>`
+        : '';
+
+    return `
+      <div class="seat-card">
+        <img class="seat-art" alt="" draggable="false" loading="lazy">
+        <div class="seat-scrim" aria-hidden="true"></div>
+        <sgs-chain-overlay class="chain-overlay" data-chain-id="seat-${p.seat}" aria-hidden="true"></sgs-chain-overlay>
+        <sgs-pile-badges class="pile-badges" aria-label="武将牌上牌堆"></sgs-pile-badges>
+        <div class="seat-head">
+          <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
+          <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
+        </div>
+        ${SgsTemplates.roleText(p, snap, humanSeat)}
+        <div class="seat-hp ${SgsTemplates.hpStateClass(p.hp, p.maxHp)}">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}</div>
+        ${skills ? `<div class="seat-skills">${skills}</div>` : ''}
+        ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
       </div>
-      ${roleText(p, snap, humanSeat)}
-      <div class="seat-hp ${hpStateClass(p.hp, p.maxHp)}">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}</div>
-      ${skills ? `<div class="seat-skills">${skills}</div>` : ''}
-      ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
-    </div>
-    <div class="hand-count" title="手牌 ${p.handCount} 张" aria-label="手牌 ${p.handCount} 张">${handCountHtml(p.handCount)}</div>
-    ${phaseChipHtml(p, snap)}
-    ${judges ? `<div class="seat-judge-badges">${judges}</div>` : ''}
-    <div class="seat-badges">${flags.join('')}</div>
-    ${p.alive && p.drunk ? '<span class="state-badge state-drunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
-    ${p.turnedOver ? '<span class="state-badge state-flipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>' : ''}
-    <span class="seat-flash" aria-hidden="true"></span>
-    <span class="target-check" aria-hidden="true"></span>`;
-}
-
-function handCountHtml(n) {
-  return `<span class="hc-icon" aria-hidden="true"></span><strong class="hc-num">${esc(n == null ? 0 : n)}</strong>`;
-}
-
-function pileDetailText(pile) {
-  const names = [];
-  for (const id of pile.cardIds || []) {
-    const c = cardInfoById(id);
-    names.push(c ? `${c.typeName || '牌'}${c.suitSymbol || ''}${c.rankName || ''}` : `#${id}`);
+      <div class="hand-count" title="手牌 ${p.handCount} 张" aria-label="手牌 ${p.handCount} 张">${SgsTemplates.handCountHtml(p.handCount)}</div>
+      ${SgsTemplates.phaseChipHtml(p, snap)}
+      ${judges ? `<div class="seat-judge-badges">${judges}</div>` : ''}
+      <div class="seat-badges">${flags.join('')}</div>
+      ${p.alive && p.drunk ? '<span class="state-badge state-drunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
+      ${p.turnedOver ? '<span class="state-badge state-flipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>' : ''}
+      <span class="seat-flash" aria-hidden="true"></span>
+      <span class="target-check" aria-hidden="true"></span>`;
   }
-  for (const gid of pile.labels || []) {
-    const g = ((state.meta && state.meta.generals) || []).find((x) => x.id === gid);
-    names.push(g ? `${g.name}（${g.title || '化身'}）` : gid);
+}
+
+// 武将牌上牌堆 Web Component（田 / 不屈 / 化身等角标，悬停显示牌名或武将名详情）。
+class SgsPileBadgesElement extends HTMLElement {
+    constructor() {
+      super();
+      this._player = null;
+    }
+
+    connectedCallback() {
+      this.render();
+    }
+
+    set player(value) {
+      this._player = value;
+      this.render();
+    }
+
+    get player() {
+      return this._player;
+    }
+
+    static detailText(pile) {
+      const names = [];
+      for (const id of pile.cardIds || []) {
+        const c = cardInfoById(id);
+        names.push(c ? `${c.typeName || '牌'}${c.suitSymbol || ''}${c.rankName || ''}` : `#${id}`);
+      }
+      for (const gid of pile.labels || []) {
+        const g = ((state.meta && state.meta.generals) || []).find((x) => x.id === gid);
+        names.push(g ? `${g.name}（${g.title || '化身'}）` : gid);
+      }
+      return names.length ? names.join('、') : '暂无牌';
+    }
+
+    render() {
+      const p = this._player;
+      if (!p || !Array.isArray(p.piles)) {
+        this.innerHTML = '';
+        return;
+      }
+      this.innerHTML = p.piles.map((pile) => {
+        const count = Number(pile.count) || ((pile.cardIds || []).length + (pile.labels || []).length);
+        if (!count) return '';
+        const name = pile.name || '牌堆';
+        const title = `${name}×${count}`;
+        const desc = `${p.generalName || '该角色'}武将牌上的${name}牌堆：${SgsPileBadgesElement.detailText(pile)}`;
+        const stateText = pile.faceUp === false ? '暗置' : '明置';
+        return `<span class="pile-badge${pile.faceUp === false ? ' facedown' : ''}" tabindex="0" data-tip-title="${esc(title)}" data-tip-desc="${esc(desc)}" data-tip-state="${stateText}">${esc(title)}</span>`;
+      }).join('');
+    }
   }
-  return names.length ? names.join('、') : '暂无牌';
-}
 
-function pileBadgeSpans(p) {
-  if (!p || !Array.isArray(p.piles)) return '';
-  return p.piles.map((pile) => {
-    const count = Number(pile.count) || ((pile.cardIds || []).length + (pile.labels || []).length);
-    if (!count) return '';
-    const name = pile.name || '牌堆';
-    const title = `${name}×${count}`;
-    const desc = `${p.generalName || '该角色'}武将牌上的${name}牌堆：${pileDetailText(pile)}`;
-    const stateText = pile.faceUp === false ? '暗置' : '明置';
-    return `<span class="pile-badge${pile.faceUp === false ? ' facedown' : ''}" tabindex="0" data-tip-title="${esc(title)}" data-tip-desc="${esc(desc)}" data-tip-state="${stateText}">${esc(title)}</span>`;
-  }).join('');
-}
+customElements.define('sgs-pile-badges', SgsPileBadgesElement);
 
+// 角色框模板（由 <sgs-seat> Web Component 调用）。
 // ---------------------------------------------------------------------------
 // 交互状态推导：目标模板、技能状态、常驻技能栏
 // ---------------------------------------------------------------------------
@@ -2720,107 +2889,123 @@ function initSeatLayoutObserver() {
   }
 }
 
-function chainSvgHtml(unique, variant) {
-  const palettes = {
-    solid: ['#1c2024', '#9aa4ab', '#f8fbfc', '#77828a', '#252a2e', '#b3bdc3', '#111417'],
-    ghost: ['#1a2e3a', '#89b7cf', '#e3f5ff', '#5f95b0', '#183343', '#9acbe0', '#0f202a'],
-    untie: ['#332415', '#d2a864', '#fff0c5', '#ad7f3a', '#33230f', '#ebc57d', '#211407'],
-  };
-  const stops = palettes[variant] || palettes.solid;
-  const gradientId = `${unique}-${variant}-steel`;
-  const grad = `<linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1">` +
-    stops.map((c, i) => `<stop offset="${Math.round((i / (stops.length - 1)) * 100)}%" stop-color="${c}"/>`).join('') +
-    '</linearGradient>';
-  const links = [];
-  for (let i = 0; i < 13; i += 1) {
-    const cx = 9 + i * 14.8;
-    const cy = 36 + Math.sin(i * 0.78) * 1.35;
-    const rot = i % 2 === 0 ? 24 : -24;
-    links.push(
-      `<g transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${rot})">` +
-        '<ellipse rx="10.4" ry="6.3" fill="none" stroke="#040608" stroke-opacity=".84" stroke-width="6.6"/>' +
-        `<ellipse rx="10.4" ry="6.3" fill="none" stroke="url(#${gradientId})" stroke-width="4"/>` +
-        '<ellipse rx="7.7" ry="3.45" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="1" stroke-dasharray="9 28" stroke-dashoffset="-2" transform="rotate(-12)"/>' +
-        '<circle cx="10.1" cy="0" r="1.15" fill="rgba(255,255,255,.42)"/>' +
-      '</g>'
-    );
+// 横置锁链 Web Component：纯 SVG 金属环链，自带实链 / 蓝色预览虚影 / 金色解链虚影三层。
+class SgsChainOverlayElement extends HTMLElement {
+  connectedCallback() {
+    this.render();
   }
-  return `<svg class="chain-svg" viewBox="0 0 196 72" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs>${grad}</defs><g class="chain-links">${links.join('')}</g></svg>`;
-}
 
-function chainOverlayInnerHtml(unique) {
-  return (
-    `<div class="chain-layer chain-solid" aria-hidden="true">${chainSvgHtml(unique, 'solid')}</div>` +
-    `<div class="chain-layer chain-ghost" aria-hidden="true">${chainSvgHtml(unique, 'ghost')}</div>` +
-    `<div class="chain-layer chain-untie-ghost" aria-hidden="true">${chainSvgHtml(unique, 'untie')}</div>` +
-    '<span class="chain-caption chain-caption-preview">铁索连环</span>' +
-    '<span class="chain-caption chain-caption-untie">解除连环</span>'
-  );
-}
-
-let chainGhostSeq = 0;
-function spawnChainFadeGhost(rect) {
-  if (!rect || !rect.width || !rect.height) return;
-  const el = document.createElement('div');
-  el.className = 'chain-out-ghost';
-  el.style.left = `${rect.left}px`;
-  el.style.top = `${rect.top}px`;
-  el.style.width = `${rect.width}px`;
-  el.style.height = `${rect.height}px`;
-  chainGhostSeq += 1;
-  el.innerHTML = `<div class="chain-layer chain-solid" aria-hidden="true">${chainSvgHtml(`out-${chainGhostSeq}`, 'solid')}</div>`;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 520);
-}
-
-function ensureSelfChainOverlay() {
-  const overlay = $('selfChainOverlay');
-  if (overlay && overlay.dataset.ready !== '1') {
-    overlay.innerHTML = chainOverlayInnerHtml('self');
-    overlay.dataset.ready = '1';
-  }
-}
-
-function createSeatEl(p, snap, humanSeat, wasChained = false) {
-  const el = document.createElement('div');
-  el.className = 'seat';
-  el.dataset.seat = String(p.seat);
-  if (p.isCurrent && p.alive && !snap.finished) el.classList.add('current', 'is-active-turn');
-  if (!p.alive) el.classList.add('dead');
-  if (p.alive && p.hp <= 1) el.classList.add('low-hp');
-  if (p.alive && p.chained) {
-    el.classList.add('chained');
-    if (!wasChained) el.classList.add('chain-lock-enter');
-  }
-  if (p.alive && p.drunk) el.classList.add('drunk');
-  if (p.turnedOver) el.classList.add('turned-over');
-  const artUrl = generalArtUrl(p.generalId);
-  if (!artUrl) el.classList.add('no-art');
-  el.innerHTML = seatHtml(p, snap, humanSeat);
-  const art = el.querySelector('.seat-art');
-  if (art) {
-    if (artUrl) {
-      art.src = artUrl;
-      art.addEventListener('error', () => el.classList.add('no-art'));
-    } else {
-      el.classList.add('no-art');
+  static svgHtml(unique, variant) {
+    const palettes = {
+      solid: ['#1c2024', '#9aa4ab', '#f8fbfc', '#77828a', '#252a2e', '#b3bdc3', '#111417'],
+      ghost: ['#1a2e3a', '#89b7cf', '#e3f5ff', '#5f95b0', '#183343', '#9acbe0', '#0f202a'],
+      untie: ['#332415', '#d2a864', '#fff0c5', '#ad7f3a', '#33230f', '#ebc57d', '#211407'],
+    };
+    const stops = palettes[variant] || palettes.solid;
+    const gradientId = `${unique}-${variant}-steel`;
+    const grad = `<linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1">` +
+      stops.map((c, i) => `<stop offset="${Math.round((i / (stops.length - 1)) * 100)}%" stop-color="${c}"/>`).join('') +
+      '</linearGradient>';
+    const links = [];
+    for (let i = 0; i < 13; i += 1) {
+      const cx = 9 + i * 14.8;
+      const cy = 36 + Math.sin(i * 0.78) * 1.35;
+      const rot = i % 2 === 0 ? 24 : -24;
+      links.push(
+        `<g transform="translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${rot})">` +
+          '<ellipse rx="10.4" ry="6.3" fill="none" stroke="#040608" stroke-opacity=".84" stroke-width="6.6"/>' +
+          `<ellipse rx="10.4" ry="6.3" fill="none" stroke="url(#${gradientId})" stroke-width="4"/>` +
+          '<ellipse rx="7.7" ry="3.45" fill="none" stroke="rgba(255,255,255,.5)" stroke-width="1" stroke-dasharray="9 28" stroke-dashoffset="-2" transform="rotate(-12)"/>' +
+          '<circle cx="10.1" cy="0" r="1.15" fill="rgba(255,255,255,.42)"/>' +
+        '</g>'
+      );
     }
+    return `<svg class="chain-svg" viewBox="0 0 196 72" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs>${grad}</defs><g class="chain-links">${links.join('')}</g></svg>`;
   }
-  el.addEventListener('click', (ev) => {
+
+  render() {
+    const unique = this.dataset.chainId || 'chain';
+    this.innerHTML =
+      `<div class="chain-layer chain-solid" aria-hidden="true">${SgsChainOverlayElement.svgHtml(unique, 'solid')}</div>` +
+      `<div class="chain-layer chain-ghost" aria-hidden="true">${SgsChainOverlayElement.svgHtml(unique, 'ghost')}</div>` +
+      `<div class="chain-layer chain-untie-ghost" aria-hidden="true">${SgsChainOverlayElement.svgHtml(unique, 'untie')}</div>` +
+      '<span class="chain-caption chain-caption-preview">铁索连环</span>' +
+      '<span class="chain-caption chain-caption-untie">解除连环</span>';
+  }
+
+  static fadeSeq = 0;
+
+  static spawnFadeGhost(rect) {
+    if (!rect || !rect.width || !rect.height) return;
+    const el = document.createElement('div');
+    el.className = 'chain-out-ghost';
+    el.style.left = `${rect.left}px`;
+    el.style.top = `${rect.top}px`;
+    el.style.width = `${rect.width}px`;
+    el.style.height = `${rect.height}px`;
+    SgsChainOverlayElement.fadeSeq += 1;
+    el.innerHTML = `<sgs-chain-overlay data-chain-id="out-${SgsChainOverlayElement.fadeSeq}" aria-hidden="true"></sgs-chain-overlay>`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 520);
+  }
+}
+
+customElements.define('sgs-chain-overlay', SgsChainOverlayElement);
+
+// 牌桌座位 Web Component：封装角色框模板、立绘加载、状态类与点击委托（身份猜测 / 目标选择）。
+class SgsSeatElement extends HTMLElement {
+  configure(p, snap, humanSeat, wasChained = false) {
+    this.replaceChildren();
+    this.className = 'seat';
+    this.dataset.seat = String(p.seat);
+    this._seat = p.seat;
+    if (p.isCurrent && p.alive && !snap.finished) this.classList.add('current', 'is-active-turn');
+    if (!p.alive) this.classList.add('dead');
+    if (p.alive && p.hp <= 1) this.classList.add('low-hp');
+    if (p.alive && p.chained) {
+      this.classList.add('chained');
+      if (!wasChained) this.classList.add('chain-lock-enter');
+    }
+    if (p.alive && p.drunk) this.classList.add('drunk');
+    if (p.turnedOver) this.classList.add('turned-over');
+    const artUrl = generalArtUrl(p.generalId);
+    if (!artUrl) this.classList.add('no-art');
+    this.innerHTML = SgsTemplates.seatHtml(p, snap, humanSeat);
+    const pileBadgesEl = this.querySelector('sgs-pile-badges');
+    if (pileBadgesEl) pileBadgesEl.player = p;
+    const art = this.querySelector('.seat-art');
+    if (art) {
+      if (artUrl) {
+        art.alt = `${p.generalName || ''}立绘`;
+        art.src = artUrl;
+        art.addEventListener('error', () => this.classList.add('no-art'));
+      } else {
+        this.classList.add('no-art');
+      }
+    }
+    this.addEventListener('click', (ev) => this.handleClick(ev));
+    return this;
+  }
+
+  static create(p, snap, humanSeat, wasChained = false) {
+    return document.createElement('sgs-seat').configure(p, snap, humanSeat, wasChained);
+  }
+
+  handleClick(ev) {
     const t = ev.target;
     if (t && t.closest) {
-      // 身份猜测按钮优先：切换猜测，不触发目标选择
       if (t.closest('.seat-role.guess')) {
         ev.stopPropagation();
-        cycleGuess(p.seat);
+        SgsTemplates.cycleGuess(this._seat);
         return;
       }
       if (t.closest('.skill-chip, .judge-badge')) return;
     }
-    onSeatClick(p.seat);
-  });
-  return el;
+    onSeatClick(this._seat);
+  }
 }
+
+customElements.define('sgs-seat', SgsSeatElement);
 
 function renderSeats() {
   const layer = $('seats');
@@ -2851,7 +3036,7 @@ function renderSeats() {
     topZone.style.marginLeft = '';
     topZone.style.justifySelf = '';
     topZone.style.gridColumn = '';
-    for (const old of oldChainRects) spawnChainFadeGhost(old);
+    for (const old of oldChainRects) SgsChainOverlayElement.spawnFadeGhost(old);
     state.lastChainedSeats = {};
     return;
   }
@@ -2866,7 +3051,7 @@ function renderSeats() {
   const rightList = plan.right ? others.slice(others.length - plan.right) : [];
   const topList = others.slice(plan.left, others.length - plan.right);
   const place = (list, zone) => {
-    for (const p of list) zone.appendChild(createSeatEl(p, snap, humanSeat, Boolean(prevChained[p.seat])));
+    for (const p of list) zone.appendChild(SgsSeatElement.create(p, snap, humanSeat, Boolean(prevChained[p.seat])));
   };
   place(leftList, leftZone);
   place(topList, topZone);
@@ -2877,7 +3062,7 @@ function renderSeats() {
     if (p && p.alive && p.chained) newChained[p.seat] = true;
   }
   for (const old of oldChainRects) {
-    if (!newChained[old.seat]) spawnChainFadeGhost(old);
+    if (!newChained[old.seat]) SgsChainOverlayElement.spawnFadeGhost(old);
   }
   state.lastChainedSeats = newChained;
   applySeatSizing(others.length);
@@ -3005,7 +3190,7 @@ function renderSelfZone() {
   if (judgeEl) {
     const judges = p.judgeZone || [];
     if (judges.length) {
-      judgeEl.innerHTML = judges.map((c) => judgeBadgeHtml(c)).join('');
+      judgeEl.innerHTML = judges.map((c) => SgsTemplates.judgeBadgeHtml(c)).join('');
       judgeEl.classList.remove('hidden');
     } else {
       judgeEl.innerHTML = '';
@@ -3018,7 +3203,6 @@ function renderSelfZone() {
 function renderSelfHero() {
   const host = $('selfHero');
   if (!host) return;
-  ensureSelfChainOverlay();
   const snap = state.snapshot;
   const humanSeat = snap && snap.humanSeat >= 0 ? snap.humanSeat : -1;
   const p = snap && humanSeat >= 0 ? snap.players[humanSeat] : null;
@@ -3031,7 +3215,7 @@ function renderSelfHero() {
     if ($('selfChain')) $('selfChain').classList.add('hidden');
     if ($('selfDrunk')) $('selfDrunk').classList.add('hidden');
     if ($('selfFlipped')) $('selfFlipped').classList.add('hidden');
-    if ($('selfPiles')) $('selfPiles').innerHTML = '';
+    if ($('selfPiles')) $('selfPiles').player = null;
     if (art) art.removeAttribute('src');
     $('selfKingdom').className = 'kingdom';
     $('selfKingdom').textContent = '';
@@ -3068,7 +3252,7 @@ function renderSelfHero() {
   if ($('selfChain')) $('selfChain').classList.toggle('hidden', !(p.alive && p.chained));
   if ($('selfDrunk')) $('selfDrunk').classList.toggle('hidden', !(p.alive && p.drunk));
   if ($('selfFlipped')) $('selfFlipped').classList.toggle('hidden', !(p.alive && p.turnedOver));
-  if ($('selfPiles')) $('selfPiles').innerHTML = pileBadgeSpans(p);
+  if ($('selfPiles')) $('selfPiles').player = p;
   host.classList.remove('human');
   host.title = `${p.generalName || ''} · ${p.title || ''}`;
 
@@ -3090,18 +3274,18 @@ function renderSelfHero() {
       ? `<span class="seat-range" title="攻击范围 ${p.attackRange}">攻 ${p.attackRange}</span>`
       : '';
   const selfHpEl = $('selfHp');
-  selfHpEl.className = `seat-hp hero-hp ${hpStateClass(p.hp, p.maxHp)}`;
+  selfHpEl.className = `seat-hp hero-hp ${SgsTemplates.hpStateClass(p.hp, p.maxHp)}`;
   selfHpEl.innerHTML = `${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}`;
   const handEl = $('selfHand');
   if (handEl) {
-    handEl.innerHTML = handCountHtml(p.handCount);
+    handEl.innerHTML = SgsTemplates.handCountHtml(p.handCount);
     const tip = `手牌 ${p.handCount} 张`;
     handEl.title = tip;
     handEl.setAttribute('aria-label', tip);
   }
   const phaseEl = $('selfPhase');
   if (phaseEl) {
-    const info = phaseInfo(snap);
+    const info = SgsTemplates.phaseInfo(snap);
     const showPhase = Boolean(info && p.alive && p.seat === info.seat);
     phaseEl.classList.toggle('hidden', !showPhase);
     if (showPhase) {
@@ -3334,26 +3518,6 @@ function applyEquipSlotStates() {
   }
 }
 
-function makeCardEl(card, opts) {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  const isRed = isRedCard(card);
-  const artUrl = cardArtUrl(card);
-  btn.className = `sgs-card card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
-  btn.dataset.id = String(card.id);
-  if (CATEGORY_KEYS[card.category]) btn.dataset.category = CATEGORY_KEYS[card.category];
-  if (card.nature) btn.dataset.nature = card.nature;
-  if (opts && opts.selected) btn.classList.add('selected');
-  if (opts && opts.playable) btn.classList.add('playable');
-  if (opts && opts.readonly) btn.classList.add('readonly');
-  const orderIdx = opts && opts.orderIndex;
-  btn.title = `${card.label || card.typeName} ${card.desc || ''}`;
-  btn.innerHTML = cardFaceHtml(card, { orderIndex: orderIdx, lazy: true });
-  const art = btn.querySelector('.card-art');
-  if (art) art.addEventListener('error', () => btn.classList.add('art-missing'));
-  return btn;
-}
-
 let handLayoutRaf = 0;
 let handResizeObserver = null;
 let handFresh = true; // 首次落位（开局/进入或退出回放后的第一份手牌）直接到位，后续新增牌播放滑入
@@ -3500,11 +3664,16 @@ function renderHand() {
   for (const card of cards) {
     let entry = handCardEls.get(card.id);
     if (!entry) {
-      const el = makeCardEl(card, {});
+      const el = SgsCardElement.hand(card, {});
       el.style.setProperty('--tx', '0px');
       el.style.setProperty('--ty', '0px');
       const created = { id: card.id, el, hovered: false, entering: false, card };
       el.addEventListener('click', () => onCardClick(card.id, handDisplay().mode));
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        ev.preventDefault();
+        onCardClick(card.id, handDisplay().mode);
+      });
       el.addEventListener('pointerenter', () => {
         created.hovered = true;
         updateHandLift(created);
@@ -3876,18 +4045,6 @@ function pickerState() {
 let arrangeDragState = null;
 let arrangeSuppressClick = 0;
 
-function buildPickerFace(c) {
-  const isRed = isRedCard(c);
-  const artUrl = cardArtUrl(c);
-  const face = document.createElement('span');
-  face.className = `sgs-card card picker-face ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
-  if (CATEGORY_KEYS[c.category]) face.dataset.category = CATEGORY_KEYS[c.category];
-  face.innerHTML = cardFaceHtml(c, {});
-  const art = face.querySelector('.card-art');
-  if (art) art.addEventListener('error', () => face.classList.add('art-missing'));
-  return face;
-}
-
 function cancelArrangeDrag() {
   const st = arrangeDragState;
   arrangeDragState = null;
@@ -4102,7 +4259,7 @@ function buildArrangeTile(spec, item, order, zone) {
   tile.tabIndex = 0;
   if (item.card) {
     const c = item.card;
-    const face = buildPickerFace(c);
+    const face = SgsCardElement.picker(c);
     face.appendChild(Object.assign(document.createElement('span'), { className: 'picker-order', textContent: String(order) }));
     tile.appendChild(face);
     tile.title = `${c.label || c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
@@ -4238,7 +4395,7 @@ function renderPicker() {
     tile.setAttribute('aria-pressed', isSel ? 'true' : 'false');
     if (item.card) {
       const c = item.card;
-      const face = buildPickerFace(c);
+      const face = SgsCardElement.picker(c);
       tile.appendChild(face);
       tile.title = `${c.label || c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
     } else {
@@ -5091,7 +5248,7 @@ function exportReplay() {
     showToast('模块尚未就绪', 'error');
     return;
   }
-  const text = state.bridge.exportReplayJson();
+  const text = state.bridge.exportReplayText();
   if (!text || text === 'null') {
     showToast('当前没有可导出的对局', 'error');
     return;
@@ -5119,7 +5276,7 @@ function beginReplay(text) {
     showToast('请先选择录像文件或粘贴录像 JSON', 'error');
     return;
   }
-  const res = parseBridge(state.bridge.replayBeginJson(raw));
+  const res = state.bridge.beginReplay(raw);
   if (!res || !res.ok) {
     showToast((res && res.error) || '录像校验失败', 'error');
     return;
@@ -5139,12 +5296,12 @@ function beginReplay(text) {
   state.armedSkill = null;
   state.finishedShown = false;
   clearFlyLayer();
-  clearFeed();
+  if ($('eventFeed') && typeof $('eventFeed').clear === 'function') $('eventFeed').clear();
   closeModal('replayModal');
   closeModal('gameOverModal');
   $('replayBar').classList.remove('hidden');
   $('replaySpeedSel').value = String(state.replay.speed);
-  state.snapshot = res.snapshot || parseNullable(state.bridge.snapshotJson());
+  state.snapshot = res.snapshot || state.bridge.snapshot();
   state.pending = null;
   ingestEvents();
   renderAll();
@@ -5235,7 +5392,7 @@ function scheduleReplayStep() {
 
 function replayStepOnce() {
   if (!state.replay.active || !state.bridge) return;
-  const res = parseBridge(state.bridge.replayStepJson(1));
+  const res = state.bridge.stepReplay();
   if (!res || res.ok === false) {
     showToast((res && res.error) || '回放中断', 'error');
     state.replay.paused = true;
@@ -5244,7 +5401,7 @@ function replayStepOnce() {
   }
   state.replay.cursor = Number(res.cursor) || 0;
   state.replay.total = Number(res.total) || 0;
-  state.snapshot = res.snapshot || parseNullable(state.bridge.snapshotJson());
+  state.snapshot = res.snapshot || state.bridge.snapshot();
   state.pending = null;
   ingestEvents();
   renderAll();
@@ -5282,5 +5439,5 @@ boot().catch((err) => {
 
 // 自动化验收钩子：仅在 URL 带 ?laneDebug=1 时暴露轨道内部接口（正常页面不生效）
 if (new URLSearchParams(location.search).has('laneDebug')) {
-  window.__sgsLane = { enqueueEntityCard, layoutLane, startLaneFade, spawnTargetLines, drawTargetLine, clearTargetLines, hpStateClass, renderSeats, renderSelfHero, renderStatus, setHudActorText, state, loadScenario: loadScenarioForAutomation };
+  window.__sgsLane = { enqueueEntityCard, layoutLane, startLaneFade, spawnTargetLines, drawTargetLine, clearTargetLines, hpStateClass: (hp, maxHp) => SgsTemplates.hpStateClass(hp, maxHp), renderSeats, renderSelfHero, renderStatus, setHudActorText, state, loadScenario: loadScenarioForAutomation };
 }

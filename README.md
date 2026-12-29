@@ -99,6 +99,19 @@ python -m http.server 8765 --bind 0.0.0.0
 - 如果 Windows 防火墙开启，需要允许所用 `python.exe` 或 TCP 8765 入站；也可改用已经被防火墙放行的 Python 解释器启动。
 - 修改前端资源后如遇浏览器缓存，可在设置或 URL 查询参数中刷新版本号（`web/app.js` 的 `ASSET_VERSION` 与 `web/index.html` 的资源查询串）。
 
+### 前端架构
+
+前端保持单文件 `web/app.js`，不再拆分额外 JS 模块，核心职责通过 ES6 class 与原生 Web Components 封装：
+
+- **服务类**：`GameState`（对局与界面状态 + 选择/事件泵重置方法）、`GameBridge`（WASM JSON 桥接适配器）、`SettingsStore`（设置规范化、持久化、表单同步）。
+- **展示模板类**：`SgsTemplates` 统一管理身份猜测、判定角标、阶段提示、体力色阶与手牌数等纯模板。
+- **原生 Web Components（light DOM，复用全局样式与设计令牌）**：
+  - `<sgs-seat>`：牌桌角色框，封装模板渲染、立绘降级、状态类与点击委托；
+  - `<sgs-card>`：手牌 / 出牌轨道 / 弃牌 / 选牌浮层共用牌面组件（支持键盘操作）；
+  - `<sgs-pile-badges>`：武将牌上牌堆（田 / 不屈 / 化身）角标与悬停详情；
+  - `<sgs-chain-overlay>`：横置实体 SVG 铁锁链与选目标虚影/解除连环预览；
+  - `<sgs-event-feed>`：战报流渲染、条目上限裁剪与计数同步。
+
 ### GitHub Pages 部署
 
 仓库根目录提供静态入口 [index.html](index.html)，会跳转到 `web/index.html`：

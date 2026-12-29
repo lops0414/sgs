@@ -607,6 +607,7 @@ button {
 
 .seat {
   position: relative;
+  display: block;
   flex: 0 0 auto;
   /* 宽度读取 :root --seat-w；JS 仅在同一变量上按可用空间收缩以避免多人重叠 */
   width: var(--seat-w);
