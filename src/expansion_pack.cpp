@@ -234,14 +234,14 @@ void installExpansionContent(Engine& engine) {
                 return e.alive(owner) && e.skillUseCount(owner, "qiangxi.used") == 0 &&
                        anyAliveOtherWith(e, owner, [&](int t) { return e.inAttackRange(owner, t); });
             },
-            [](Engine& e, int owner, const ActionResponse&) -> Task<bool> { co_return co_await e.performQiangxi(owner); });
+            [](Engine& e, int owner, const ActionResponse& resp) -> Task<bool> { co_return co_await e.performQiangxi(owner, resp); });
 
         addActive("quhu", "驱虎", "出牌阶段限一次，你可以与一名体力值大于你的角色拼点：赢后其对其攻击范围内你选择的角色造成1点伤害；没赢则其对你造成1点伤害。",
             [](const Engine& e, int owner) {
                 return e.alive(owner) && e.skillUseCount(owner, "quhu.used") == 0 && !e.player(owner).hand.empty() &&
                        anyAliveOtherWith(e, owner, [&](int t) { return e.player(t).hp > e.player(owner).hp && !e.player(t).hand.empty(); });
             },
-            [](Engine& e, int owner, const ActionResponse&) -> Task<bool> { co_return co_await e.performQuhu(owner); });
+            [](Engine& e, int owner, const ActionResponse& resp) -> Task<bool> { co_return co_await e.performQuhu(owner, resp); });
 
         addTrigger("jieming", "节命", "每当你受到1点伤害后，你可以令一名角色将手牌补至其体力上限（至多补至5张）。", SkillCategory::Trigger,
             [](const Engine& e, int owner, TriggerEvent ev, const TriggerContext& ctx) {
@@ -293,7 +293,7 @@ void installExpansionContent(Engine& engine) {
                 return e.alive(owner) && e.skillUseCount(owner, "tianyi.used") == 0 && !e.player(owner).hand.empty() &&
                        anyAliveOtherWith(e, owner, [&](int t) { return !e.player(t).hand.empty(); });
             },
-            [](Engine& e, int owner, const ActionResponse&) -> Task<bool> { co_return co_await e.performTianyi(owner); });
+            [](Engine& e, int owner, const ActionResponse& resp) -> Task<bool> { co_return co_await e.performTianyi(owner, resp); });
 
         addTrigger("mengjin", "猛进", "每当你使用的【杀】被目标角色使用的【闪】抵消时，你可以弃置其一张牌。", SkillCategory::Trigger,
             [](const Engine& e, int owner, TriggerEvent ev, const TriggerContext& ctx) {
@@ -677,7 +677,7 @@ void installExpansionContent(Engine& engine) {
                 return e.alive(owner) && e.skillUseCount(owner, "tiaoxin.used") == 0 &&
                        anyAliveOtherWith(e, owner, [&](int t) { return e.inAttackRange(t, owner); });
             },
-            [](Engine& e, int owner, const ActionResponse&) -> Task<bool> { co_return co_await e.performTiaoxin(owner); });
+            [](Engine& e, int owner, const ActionResponse& resp) -> Task<bool> { co_return co_await e.performTiaoxin(owner, resp); });
 
         addTrigger("zhiji", "志继", "觉醒技，准备阶段开始时，若你没有手牌，你选择回复1点体力或摸两张牌，然后减1点体力上限并获得【观星】。", SkillCategory::Trigger,
             [](const Engine& e, int owner, TriggerEvent ev, const TriggerContext&) {
@@ -761,7 +761,7 @@ void installExpansionContent(Engine& engine) {
                 }
                 return false;
             },
-            [](Engine& e, int owner, const ActionResponse&) -> Task<bool> { co_return co_await e.performZhiba(owner); });
+            [](Engine& e, int owner, const ActionResponse& resp) -> Task<bool> { co_return co_await e.performZhiba(owner, resp); });
 
         addActive("zhijian", "直谏", "出牌阶段，你可以将手牌区里的一张装备牌置入一名其他角色的装备区，然后摸一张牌。",
             [](const Engine& e, int owner) {

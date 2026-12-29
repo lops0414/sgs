@@ -335,6 +335,34 @@ std::vector<ActionOption> Engine::collectActiveSkills(int seat) const {
             opt.maxCards = static_cast<int>(opt.cardIds.size());
         } else if (sid == "kurou") {
             // no cost
+        } else if (sid == "qiangxi") {
+            // 强袭：出牌阶段单步指定攻击范围内一名其他角色（随后仅选择代价）。
+            for (int t = 0; t < playerCount(); ++t) {
+                if (t != seat && alive(t) && inAttackRange(seat, t)) opt.targetIds.push_back(t);
+            }
+            opt.minTargets = 1;
+            opt.maxTargets = 1;
+        } else if (sid == "quhu") {
+            // 驱虎：单步指定一名体力值大于自身且有手牌的其他角色拼点。
+            for (int t = 0; t < playerCount(); ++t) {
+                if (t != seat && alive(t) && player(t).hp > player(seat).hp && !player(t).hand.empty()) opt.targetIds.push_back(t);
+            }
+            opt.minTargets = 1;
+            opt.maxTargets = 1;
+        } else if (sid == "tianyi") {
+            // 天义：单步指定一名有手牌的其他角色拼点。
+            for (int t = 0; t < playerCount(); ++t) {
+                if (t != seat && alive(t) && !player(t).hand.empty()) opt.targetIds.push_back(t);
+            }
+            opt.minTargets = 1;
+            opt.maxTargets = 1;
+        } else if (sid == "tiaoxin") {
+            // 挑衅：单步指定一名攻击范围内含有自身的其他角色。
+            for (int t = 0; t < playerCount(); ++t) {
+                if (t != seat && alive(t) && inAttackRange(t, seat)) opt.targetIds.push_back(t);
+            }
+            opt.minTargets = 1;
+            opt.maxTargets = 1;
         } else if (sid == "qingnang") {
             opt.cardIds = p.hand;
             opt.minCards = 1;
@@ -393,6 +421,15 @@ std::vector<ActionOption> Engine::collectActiveSkills(int seat) const {
         opt.type = ResponseType::UseSkill;
         opt.skillId = crossId;
         opt.label = "【" + sk.def().name + "】" + sk.def().description;
+        if (std::string(crossId) == "zhiba") {
+            // 制霸：其他吴势力角色可直接指定拥有制霸的主公作为拼点目标。
+            for (int t = 0; t < playerCount(); ++t) {
+                if (t == seat || !alive(t) || !isLord(t) || !hasSkill(t, "zhiba") || player(t).hand.empty()) continue;
+                opt.targetIds.push_back(t);
+            }
+            opt.minTargets = 1;
+            opt.maxTargets = 1;
+        }
         out.push_back(std::move(opt));
     }
     return out;
@@ -1975,6 +2012,8 @@ Task<void> Engine::resolveTrick(CardUse use) {
                 dreq.minCards = 1;
                 dreq.maxCards = 1;
                 dreq.canCancel = true;
+                // 【火攻】展示牌实体随弃牌决策请求持续透传（直到弃牌/取消结算完成）。
+                dreq.showcaseCards.push_back(card(shown));
                 const ActionResponse dresp = co_await request(dreq);
                 if (finished_) co_return;
                 if (dresp.type == ResponseType::Pass) co_return;

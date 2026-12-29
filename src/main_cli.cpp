@@ -4064,6 +4064,8 @@ void testHuoGong() {
         bool played = false;
         bool shownOk = false;
         bool candidatesOk = false;
+        bool showcaseOk = false;
+        bool showcaseSnapOk = false;
         bool unexpected = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 0) {
@@ -4085,6 +4087,13 @@ void testHuoGong() {
             }
             if (req.kind == RequestKind::ChooseCards && req.purpose == "huogong_discard" && req.player == 0) {
                 candidatesOk = req.canCancel && req.cards == std::vector<int>({matchHeart});
+                showcaseOk = req.showcaseCards.size() == 1 && req.showcaseCards[0].id == shownHeart &&
+                             req.showcaseCards[0].type == CardType::Tao && req.showcaseCards[0].suit == Suit::Heart &&
+                             req.showcaseCards[0].rank == 4;
+                const GameSnapshot activeSnap = engine.snapshot();
+                showcaseSnapOk = activeSnap.activeShowcase.size() == 1 && activeSnap.activeShowcase[0].id == shownHeart &&
+                                 activeSnap.activeShowcase[0].type == CardType::Tao && activeSnap.activeShowcase[0].suit == Suit::Heart &&
+                                 activeSnap.activeShowcase[0].rank == 4;
                 resp.type = ResponseType::Choose;
                 resp.cardIds = {matchHeart};
                 return true;
@@ -4095,8 +4104,11 @@ void testHuoGong() {
         check(dr.ok && dr.stopped && played && !unexpected, "火攻结算完成无意外请求");
         check(shownOk, "火攻先由目标角色从两张手牌中选择一张展示");
         check(candidatesOk, "火攻弃牌候选仅包含与展示牌同花色的手牌，且允许取消放弃");
+        check(showcaseOk, "火攻弃牌请求持续携带完整展示牌实体（id/type/suit/rank）");
+        check(showcaseSnapOk, "火攻展示牌同时进入 GameSnapshot.activeShowcase 持续透传");
         const std::vector<RenderEvent> events = engine.drainEvents();
         const GameSnapshot snap = engine.snapshot();
+        check(snap.activeShowcase.empty(), "火攻弃牌结算完成后 activeShowcase 自动清除");
         checkInt("seat1 原目标：火攻1点 + 藤甲火焰+1 = 受到 2 点", snap.players[1].hp, 2);
         checkInt("seat2 连环传导：同来源同属性同伤害值基数 2 → 受到 2 点", snap.players[2].hp, 2);
         check(!snap.players[1].chained && !snap.players[2].chained, "火攻火焰伤害触发连环后双方重置");
@@ -4149,7 +4161,9 @@ void testHuoGong() {
                 return true;
             }
             if (req.kind == RequestKind::ChooseCards && req.purpose == "huogong_discard") {
-                cancelled = req.canCancel;
+                cancelled = req.canCancel && req.showcaseCards.size() == 1 && req.showcaseCards[0].id == targetCard &&
+                            req.showcaseCards[0].type == CardType::Tao && req.showcaseCards[0].suit == Suit::Heart && req.showcaseCards[0].rank == 4 &&
+                            engine.snapshot().activeShowcase.size() == 1 && engine.snapshot().activeShowcase[0].id == targetCard;
                 resp.type = ResponseType::Pass;
                 return true;
             }
@@ -4158,6 +4172,7 @@ void testHuoGong() {
         check(dr.ok && dr.stopped && played && cancelled, "火攻取消：弃牌阶段可放弃，不弃牌也不造成伤害");
         const std::vector<RenderEvent> events = engine.drainEvents();
         const GameSnapshot snap = engine.snapshot();
+        check(snap.activeShowcase.empty(), "火攻取消结算后 activeShowcase 清除");
         checkInt("取消后 seat1 体力不变", snap.players[1].hp, 4);
         checkInt("取消后无伤害事件", countEvent(events, RenderEventType::Damage), 0);
         check(sameIdSet(snapshotHandIds(snap, 0), {matchHeart, deckCard, deckCard2}), "取消后同花色手牌仍保留在手中");

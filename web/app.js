@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-hoverfix';
+const ASSET_VERSION = '20261229-anchor-fx';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -116,6 +116,12 @@ class GameState {
       feedOpen: true,
       feedCount: 0,
       laneEntries: [],
+      huogongShowcaseKey: null,
+      pindianReveal: null,
+      pindianRevealSeq: 0,
+      pindianRevealTimer: 0,
+      pindianRevealHideTimer: 0,
+      pindianPanelKey: '',
       settings: {
         players: 5,
         seed: 20261227,
@@ -629,12 +635,28 @@ function bindUi() {
   if ($('btnRecast')) $('btnRecast').addEventListener('click', onRecast);
   const pickerConfirm = $('btnPickerConfirm');
   if (pickerConfirm) pickerConfirm.addEventListener('click', onPickerConfirm);
+  const pindianConfirm = $('btnPindianConfirm');
+  if (pindianConfirm) {
+    pindianConfirm.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!state.pindianReveal) onConfirm();
+    });
+  }
+  const pindianPanelEl = $('pindianPanel');
+  if (pindianPanelEl) {
+    pindianPanelEl.addEventListener('click', (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+      if (state.pindianReveal) dismissPindianReveal();
+    });
+  }
   window.addEventListener('resize', () => {
     scheduleHandLayout();
     scheduleSeatLayout();
+    layoutLane();
   });
   initHandLayoutObserver();
   initSeatLayoutObserver();
+  initCenterSafeObserver();
 
   $('skillList').addEventListener('click', (ev) => {
     const btn = ev.target.closest ? ev.target.closest('.skill-slot') : null;
@@ -1208,8 +1230,8 @@ function applyEvent(ev) {
       spawnTargetLines(ev);
       break;
     case 'pindian':
-      spawnPindianFx(ev);
-      showBanner(ev.text);
+      // 拼点亮牌统一由暗金拼点面板承载，禁止再叠加 #centerBanner 重复文字条
+      showPindianReveal(ev);
       break;
     case 'turn_start':
     case 'nullify':
@@ -1224,41 +1246,87 @@ function applyEvent(ev) {
   }
 }
 
-function spawnPindianFx(ev) {
-  const fx = $('fxLayer');
-  if (!fx) return;
-  const ids = Array.isArray(ev.cardIds) ? ev.cardIds : [];
-  const wrap = document.createElement('div');
-  wrap.className = 'pindian-fx';
-  const title = document.createElement('div');
-  title.className = 'pindian-title';
-  title.textContent = ev.text || '拼点';
-  wrap.appendChild(title);
-  const row = document.createElement('div');
-  row.className = 'pindian-cards';
-  ids.slice(0, 2).forEach((id, idx) => {
-    const c = cardInfoById(id);
-    const card = document.createElement('div');
-    const red = c && (c.suit === 1 || c.suit === 3);
-    card.className = 'pindian-card ' + (red ? 'red' : 'black');
-    const rank = document.createElement('strong');
-    rank.className = 'pindian-rank';
-    rank.textContent = c ? (c.rankName || '?') : '?';
-    const label = document.createElement('span');
-    label.textContent = c ? (c.typeName || '牌') : '牌';
-    card.appendChild(rank);
-    card.appendChild(label);
-    row.appendChild(card);
-    if (idx === 0) {
-      const vs = document.createElement('span');
-      vs.className = 'pindian-vs';
-      vs.textContent = 'VS';
-      row.appendChild(vs);
+function hideCenterBanner() {
+  const el = $('centerBanner');
+  if (!el) return;
+  if (el.getAnimations) el.getAnimations().forEach((a) => a.cancel());
+  el.classList.add('hidden');
+}
+
+function clearPindianRevealTimers() {
+  if (state.pindianRevealTimer) {
+    clearTimeout(state.pindianRevealTimer);
+    state.pindianRevealTimer = 0;
+  }
+  if (state.pindianRevealHideTimer) {
+    clearTimeout(state.pindianRevealHideTimer);
+    state.pindianRevealHideTimer = 0;
+  }
+}
+
+// 新开局 / 场景载入 / 回放切换：清空火攻展示牌与拼点浮层状态（含挂起计时器）。
+function resetCenterOverlayState() {
+  clearPindianRevealTimers();
+  state.pindianReveal = null;
+  state.pindianPanelKey = '';
+  state.huogongShowcaseKey = null;
+  state.pindianRevealSeq = 0;
+  for (const id of ['huogongShowcase', 'pindianPanel']) {
+    const el = $(id);
+    if (el) {
+      el.classList.add('hidden');
+      el.classList.remove('pindian-reveal', 'pindian-selection', 'is-leaving');
     }
-  });
-  wrap.appendChild(row);
-  fx.appendChild(wrap);
-  setTimeout(() => wrap.remove(), 2100);
+  }
+  const host = $('huogongShownCard');
+  if (host) host.innerHTML = '';
+  const table = $('table');
+  if (table) table.classList.remove('showcase-open', 'pindian-open');
+}
+
+function dismissPindianReveal() {
+  if (!state.pindianReveal) return;
+  clearPindianRevealTimers();
+  const panel = $('pindianPanel');
+  if (panel) panel.classList.add('is-leaving');
+  state.pindianRevealHideTimer = setTimeout(() => {
+    state.pindianRevealHideTimer = 0;
+    state.pindianReveal = null;
+    renderPindianPanel();
+  }, 280);
+}
+
+// 拼点事件只进入统一暗金拼点面板（不再生成冷蓝 .pindian-fx，也不叠加 #centerBanner）。
+function showPindianReveal(ev) {
+  const snap = state.snapshot;
+  if (!snap) return;
+  const ids = Array.isArray(ev.cardIds) ? ev.cardIds : [];
+  const c1 = cardInfoById(ids[0]);
+  const c2 = cardInfoById(ids[1]);
+  if (!c1 || !c2) return;
+  const v1 = Number(ev.value) || 0;
+  const v2 = Number(ev.value2) || 0;
+  clearPindianRevealTimers();
+  hideCenterBanner();
+  state.pindianRevealSeq += 1;
+  state.pindianReveal = {
+    initiator: ev.player,
+    target: ev.target,
+    initiatorCard: c1,
+    targetCard: c2,
+    initiatorValue: v1,
+    targetValue: v2,
+    initiatorWon: v1 > v2,
+    tie: v1 === v2,
+    eventText: ev.text || '',
+  };
+  state.pindianPanelKey = '';
+  renderPindianPanel();
+  // 停留约 1.4s 后平滑淡出；点击面板可提前收起。
+  state.pindianRevealTimer = setTimeout(() => {
+    state.pindianRevealTimer = 0;
+    if (state.pindianReveal) dismissPindianReveal();
+  }, 1400);
 }
 
 function spawnFloat(seat, text, cls) {
@@ -1356,6 +1424,8 @@ function clearFlyLayer() {
   const fx = $('fxLayer');
   if (fx) fx.innerHTML = '';
   clearTargetLines();
+  // 新开局 / 回放切换时重置中央展示与拼点浮层状态
+  resetCenterOverlayState();
   // 新开局 / 回放切换时重置手牌 DOM 映射（正常快照更新绝不重建手牌）
   resetHandDom();
 }
@@ -2131,6 +2201,9 @@ function spawnSkillCallout(seat, name) {
 
 function showBanner(text) {
   if (!text) return;
+  // 拼点面板展示期间不叠加任何拼点文字横幅，避免信息重复。
+  const pindianPanelEl = $('pindianPanel');
+  if (pindianPanelEl && !pindianPanelEl.classList.contains('hidden') && /拼点/.test(String(text))) return;
   const el = $('centerBanner');
   if (!el) return;
   const clean = String(text);
@@ -2165,6 +2238,7 @@ function renderAll() {
   renderPrompt();
   renderActions();
   renderPicker();
+  renderCenterOverlays();
 }
 
 function syncHudActorMarquee(el) {
@@ -3387,6 +3461,206 @@ function isRedCard(card) {
   return Boolean(card && (card.suit === 1 || card.suit === 3));
 }
 
+// 卡牌完整牌面文案（供火攻展示/拼点结论使用，与引擎 cardLabel 对齐）。
+function cardFaceLabel(c) {
+  if (!c) return '牌';
+  return `${c.suitSymbol || ''}${c.rankName || ''}【${c.typeName || c.name || '牌'}】`;
+}
+
+function playerSeatName(snap, seat) {
+  return (snap && snap.players && snap.players[seat] && snap.players[seat].generalName) || `座位${seat}`;
+}
+
+// 【火攻】常驻展示：在“是否弃置同花色手牌”决策期间，把目标亮出的完整实体牌渲染为 .sgs-card。
+function renderHuogongShowcase() {
+  const el = $('huogongShowcase');
+  const host = $('huogongShownCard');
+  const table = $('table');
+  if (!el || !host) return;
+  const snap = state.snapshot;
+  const pend = state.pending;
+  const activeHuman = Boolean(snap && pend && !state.replay.active && isHumanPending() && pend.purpose === 'huogong_discard');
+  let cards = [];
+  if (activeHuman) {
+    if (Array.isArray(pend.showcaseCards) && pend.showcaseCards.length) cards = pend.showcaseCards;
+    else if (Array.isArray(pend.activeShowcase) && pend.activeShowcase.length) cards = pend.activeShowcase;
+    else if (pend.huogongShownCard) cards = [pend.huogongShownCard];
+    else if (Array.isArray(snap.activeShowcase) && snap.activeShowcase.length) cards = snap.activeShowcase;
+  }
+  const active = activeHuman && cards.length > 0;
+  if (table) table.classList.toggle('showcase-open', active);
+  el.classList.toggle('hidden', !active);
+  if (!active) {
+    if (state.huogongShowcaseKey !== null) {
+      host.innerHTML = '';
+      state.huogongShowcaseKey = null;
+    }
+    return;
+  }
+  const shown = cards[0];
+  const targetName = playerSeatName(snap, pend.target);
+  const titleEl = $('huogongShowcaseTitle');
+  const promptEl = $('huogongShowcasePrompt');
+  if (titleEl) titleEl.textContent = `火攻 · ${targetName} 展示了此牌`;
+  if (promptEl) promptEl.textContent = `请弃置一张同花色手牌（${shown.suitSymbol || ''}${shown.suitName || ''}）`;
+  const key = `${pend.requestId}|${shown.id}`;
+  if (state.huogongShowcaseKey !== key) {
+    state.huogongShowcaseKey = key;
+    host.innerHTML = '';
+    const face = SgsCardElement.entity(shown, {});
+    face.classList.add('showcase-card-face');
+    host.appendChild(face);
+  }
+}
+
+// 当前是否处于【拼点】暗选阶段（人类作为发起者或目标）。
+function pindianPendingInfo() {
+  const pend = state.pending;
+  const snap = state.snapshot;
+  if (!snap || !pend || state.replay.active || !isHumanPending()) return null;
+  if (pend.kind !== 'choose_cards') return null;
+  if (pend.purpose !== 'pindian_initiator' && pend.purpose !== 'pindian_target') return null;
+  const initiator = Number.isInteger(Number(pend.source)) ? Number(pend.source) : pend.player;
+  const target = Number.isInteger(Number(pend.target)) ? Number(pend.target) : pend.player;
+  return { pend, snap, initiator, target, chooser: pend.player };
+}
+
+function makePindianSide(className, seat, name, role, faceEl) {
+  const side = document.createElement('div');
+  side.className = `pindian-side ${className}`;
+  side.dataset.seat = String(seat);
+  const nameEl = document.createElement('div');
+  nameEl.className = 'pindian-side-name';
+  nameEl.textContent = name;
+  const roleEl = document.createElement('span');
+  roleEl.className = 'pindian-side-role';
+  roleEl.textContent = role;
+  nameEl.appendChild(roleEl);
+  const slot = document.createElement('div');
+  slot.className = 'pindian-slot';
+  slot.appendChild(faceEl);
+  side.appendChild(nameEl);
+  side.appendChild(slot);
+  return side;
+}
+
+function makePindianEntity(seat, card) {
+  const face = SgsCardElement.entity(card, {});
+  face.classList.add('pindian-card-face');
+  face.dataset.seat = String(seat);
+  return face;
+}
+
+// 【拼点】统一暗金面板：暗选阶段双方槽位/己方实时预览；亮牌阶段双方完整实体 .sgs-card + 胜方金光。
+function renderPindianPanel() {
+  const panel = $('pindianPanel');
+  const arena = $('pindianArena');
+  const table = $('table');
+  if (!panel || !arena) return;
+  const snap = state.snapshot;
+  const sel = pindianPendingInfo();
+  const reveal = state.pindianReveal;
+  const mode = sel ? 'selection' : reveal ? 'reveal' : null;
+  const active = Boolean(mode);
+  if (table) table.classList.toggle('pindian-open', active);
+  panel.classList.toggle('hidden', !active);
+  if (!active) {
+    panel.classList.remove('is-leaving', 'pindian-reveal', 'pindian-selection');
+    state.pindianPanelKey = '';
+    return;
+  }
+  const titleEl = $('pindianTitle');
+  const promptEl = $('pindianPrompt');
+  const resultEl = $('pindianResult');
+  const hintEl = $('pindianHint');
+  const footEl = $('pindianFoot');
+  const btnEl = $('btnPindianConfirm');
+
+  if (mode === 'selection') {
+    // 暗选阶段若残留上一次亮牌计时器，先清空，避免淡出类干扰新面板。
+    if (state.pindianReveal) {
+      clearPindianRevealTimers();
+      state.pindianReveal = null;
+    }
+    const inName = playerSeatName(snap, sel.initiator);
+    const tName = playerSeatName(snap, sel.target);
+    const mySeat = sel.chooser;
+    const allowed = new Set((sel.pend.cards || []).map((c) => c.id));
+    const chosenId = state.selectedCards.length === 1 ? state.selectedCards[0] : null;
+    const chosen = chosenId !== null && allowed.has(chosenId) ? cardInfoById(chosenId) : null;
+    const key = `sel|${sel.pend.requestId}|${mySeat}|${chosen ? chosen.id : '-'}|${inName}|${tName}`;
+    if (state.pindianPanelKey !== key || !panel.classList.contains('pindian-selection')) {
+      state.pindianPanelKey = key;
+      panel.classList.remove('is-leaving', 'pindian-reveal');
+      panel.classList.add('pindian-selection');
+      hideCenterBanner();
+      if (titleEl) titleEl.textContent = `拼点 · ${inName} vs ${tName}`;
+      if (promptEl) promptEl.textContent = chosen ? '已暗选拼点牌，确认后同时亮牌' : '请点选底部一张手牌暗选拼点';
+      arena.replaceChildren();
+      const leftFace = mySeat === sel.initiator
+        ? (chosen ? makePindianEntity(mySeat, chosen) : makeCardBackEl('span', 'pindian-back', '待选牌'))
+        : makeCardBackEl('span', 'pindian-back', '待亮牌');
+      const rightFace = mySeat === sel.target
+        ? (chosen ? makePindianEntity(mySeat, chosen) : makeCardBackEl('span', 'pindian-back', '待选牌'))
+        : makeCardBackEl('span', 'pindian-back', '待亮牌');
+      arena.appendChild(makePindianSide('pindian-side--initiator', sel.initiator, inName, '发起者', leftFace));
+      const vs = document.createElement('span');
+      vs.className = 'pindian-vs';
+      vs.textContent = 'VS';
+      arena.appendChild(vs);
+      arena.appendChild(makePindianSide('pindian-side--target', sel.target, tName, '目标', rightFace));
+      if (resultEl) {
+        resultEl.textContent = '';
+        resultEl.classList.add('hidden');
+      }
+      if (footEl) footEl.classList.remove('hidden');
+      if (btnEl) {
+        btnEl.classList.remove('hidden');
+        btnEl.disabled = !chosen;
+        btnEl.textContent = '确认拼点';
+      }
+      if (hintEl) hintEl.textContent = chosen ? `已暗选 ${cardFaceLabel(chosen)} · 点击【确认拼点】提交` : '暗选一张底部手牌，点击【确认拼点】提交';
+    }
+    return;
+  }
+
+  const r = state.pindianReveal;
+  const inName = playerSeatName(snap, r.initiator);
+  const tName = playerSeatName(snap, r.target);
+  const key = `rev|${state.pindianRevealSeq}`;
+  if (state.pindianPanelKey === key && panel.classList.contains('pindian-reveal')) return;
+  state.pindianPanelKey = key;
+  panel.classList.remove('pindian-selection', 'is-leaving');
+  panel.classList.add('pindian-reveal');
+  hideCenterBanner();
+  if (titleEl) titleEl.textContent = `拼点 · ${inName} vs ${tName}`;
+  if (promptEl) promptEl.textContent = '亮牌结算';
+  arena.replaceChildren();
+  const initWon = r.initiatorWon && !r.tie;
+  const targWon = !r.initiatorWon && !r.tie;
+  const leftSide = makePindianSide('pindian-side--initiator' + (initWon ? ' winner' : targWon ? ' loser' : ''), r.initiator, inName, '发起者', makePindianEntity(r.initiator, r.initiatorCard));
+  const rightSide = makePindianSide('pindian-side--target' + (targWon ? ' winner' : initWon ? ' loser' : ''), r.target, tName, '目标', makePindianEntity(r.target, r.targetCard));
+  const vs = document.createElement('span');
+  vs.className = 'pindian-vs';
+  vs.textContent = 'VS';
+  arena.appendChild(leftSide);
+  arena.appendChild(vs);
+  arena.appendChild(rightSide);
+  const outcome = r.tie ? '平点 · 发起者没赢' : r.initiatorWon ? '拼点赢' : '拼点没赢';
+  if (resultEl) {
+    resultEl.textContent = `${inName} ${cardFaceLabel(r.initiatorCard)} vs ${tName} ${cardFaceLabel(r.targetCard)} · ${outcome}`;
+    resultEl.classList.remove('hidden');
+  }
+  if (footEl) footEl.classList.add('hidden');
+  if (btnEl) btnEl.classList.add('hidden');
+  if (hintEl) hintEl.textContent = '';
+}
+
+function renderCenterOverlays() {
+  renderHuogongShowcase();
+  renderPindianPanel();
+}
+
 // 中央唯一轨道：亮出牌（五谷丰登 / 遗计观看等）与桌面牌同样进入同一条单行轨道展示，不再使用独立展示行
 function renderCenter() {
   const snap = state.snapshot;
@@ -3626,6 +3900,16 @@ function initHandLayoutObserver() {
   if (!host || handResizeObserver || typeof ResizeObserver !== 'function') return;
   handResizeObserver = new ResizeObserver(() => scheduleHandLayout());
   handResizeObserver.observe(host);
+}
+
+let centerSafeResizeObserver = null;
+function initCenterSafeObserver() {
+  const host = $('centerSafe') || laneHost();
+  if (!host || centerSafeResizeObserver || typeof ResizeObserver !== 'function') return;
+  centerSafeResizeObserver = new ResizeObserver(() => layoutLane());
+  centerSafeResizeObserver.observe(host);
+  const lane = laneHost();
+  if (lane && lane !== host) centerSafeResizeObserver.observe(lane);
 }
 
 // 清空手牌 DOM 映射（新开局 / 进入或退出回放时由 clearFlyLayer 统一调用，绝不用于每次快照更新）
@@ -3969,6 +4253,7 @@ function syncSelectionUi() {
   syncHandStates();
   syncSeatTargets();
   renderActions();
+  renderCenterOverlays();
 }
 
 function updateActionFloat(opts) {
@@ -4642,7 +4927,13 @@ function renderActions() {
             hint = `点击【确认】发动【${sk.skillName || skillShortName(sk)}】`;
           }
         } else if (info.active && !info.complete) {
-          hint = targetProgressHint(info, pname);
+          const sid = sk.skillId || '';
+          const pindianTarget = sid === 'tianyi' || sid === 'quhu' || sid === 'zhiba';
+          if (state.selectedTargets.length === 0) {
+            hint = pindianTarget ? '请选择拼点目标，再点击【确认】' : '请选择技能目标，再点击【确认】';
+          } else {
+            hint = targetProgressHint(info, pname);
+          }
         } else if (sk.conversion && !matchActionFromList(matched, state.selectedTargets)) {
           hint = '当前选择没有可执行的操作';
         } else {
@@ -4775,6 +5066,18 @@ function renderActions() {
       const minC = Number(pend.minCards) || 1;
       const maxC = Math.max(minC, Number(pend.maxCards) || minC);
       const n = state.selectedCards.length;
+      if (pend.purpose === 'pindian_initiator' || pend.purpose === 'pindian_target') {
+        const ok = n === 1;
+        updateActionFloat({
+          confirmShow: true,
+          confirmEnabled: ok,
+          ready: ok,
+          cancelShow: false,
+          cancelEnabled: false,
+          hint: ok ? '已暗选拼点牌 · 点击【确认】提交拼点' : `请点选底部一张手牌作为拼点牌${n ? `（已选 ${n}）` : ''}`,
+        });
+        break;
+      }
       if (minC === 1 && maxC === 1) {
         updateActionFloat({
           confirmShow: false,
@@ -5095,7 +5398,9 @@ function onCardClick(cardId, mode) {
     case 'choose_cards': {
       const minC = Number(pend.minCards) || 1;
       const maxC = Math.max(minC, Number(pend.maxCards) || minC);
-      if (minC === 1 && maxC === 1) {
+      const isPindianPick = pend.purpose === 'pindian_initiator' || pend.purpose === 'pindian_target';
+      // 拼点暗选：先选中并在统一面板预览，点击【确认拼点】再提交，不再点牌即走。
+      if (minC === 1 && maxC === 1 && !isPindianPick) {
         advance({ type: 'choose', cardIds: [cardId] });
         return;
       }

@@ -82,6 +82,8 @@ struct ActionRequest {
     std::vector<ActionOption> skills;   // usable active skill buttons in PlayAction
     std::vector<ActionOption> methods;  // special response methods (bagua / hujia / jijiang)
     std::vector<int> recastable;        // PlayAction: hand card ids carrying the Recast keyword
+    // 持续展示牌（如【火攻】目标亮出的手牌）：随当前请求存活，完整实体随桥接透传到结算完成。
+    std::vector<Card> showcaseCards;
 };
 
 struct ActionResponse {
@@ -152,6 +154,7 @@ struct GameSnapshot {
     std::vector<Card> discardTop;  // up to last 6 discards for UI
     std::vector<Card> tableCards;
     std::vector<Card> revealedCards;  // Guanxing / Yiji / Wugu pool
+    std::vector<Card> activeShowcase; // 当前活跃请求持续展示的实体牌（火攻展示牌等）
     std::vector<std::string> log;
 };
 

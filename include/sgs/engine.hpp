@@ -251,11 +251,11 @@ public:
     Task<bool> performZaiqi(int owner);
     Task<bool> performZhijian(int owner);
     Task<bool> performDimeng(int owner);
-    Task<bool> performQiangxi(int owner);
-    Task<bool> performQuhu(int owner);
-    Task<bool> performTianyi(int owner);
+    Task<bool> performQiangxi(int owner, const ActionResponse& resp);
+    Task<bool> performQuhu(int owner, const ActionResponse& resp);
+    Task<bool> performTianyi(int owner, const ActionResponse& resp);
     Task<bool> performLuanji(int owner);
-    Task<bool> performTiaoxin(int owner);
+    Task<bool> performTiaoxin(int owner, const ActionResponse& resp);
     Task<bool> performLuanwu(int owner);
     Task<bool> performGuhuo(int owner);
     Task<bool> performQiaobianDraw(int owner);
@@ -263,7 +263,7 @@ public:
     Task<void> performGuidao(int owner, int& judgeCardId, int judgedOwner, const std::string& reason);
     Task<void> performShensu(int owner, bool first);
     Task<bool> performHuangtian(int owner);
-    Task<bool> performZhiba(int owner);
+    Task<bool> performZhiba(int owner, const ActionResponse& resp);
     Task<void> performJixi(int owner);
     Task<int> chooseCardFromPlayer(int chooser, int victim, const std::string& title, const std::string& purpose,
                                    const std::string& skillId);

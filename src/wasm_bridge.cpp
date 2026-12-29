@@ -75,8 +75,10 @@ Value cardJson(const Card& c) {
     Value o = Value::object();
     o.set("id", c.id);
     o.set("type", static_cast<int>(c.type));
+    o.set("name", sgs::cardTypeName(c.type));
     o.set("typeName", sgs::cardTypeName(c.type));
     o.set("category", static_cast<int>(sgs::cardCategory(c.type)));
+    o.set("kind", sgs::cardCategoryName(sgs::cardCategory(c.type)));
     o.set("categoryName", sgs::cardCategoryName(sgs::cardCategory(c.type)));
     o.set("suit", static_cast<int>(c.suit));
     o.set("suitName", sgs::suitName(c.suit));
@@ -93,6 +95,12 @@ Value cardJson(const Card& c) {
     o.set("natureName", sgs::damageNatureName(nature));
     o.set("isSha", isShaType(c.type));
     return o;
+}
+
+Value cardsJson(const std::vector<Card>& list) {
+    Value arr = Value::array();
+    for (const Card& c : list) arr.push(cardJson(c));
+    return arr;
 }
 
 Value optionJson(const Engine& engine, const ActionOption& opt) {
@@ -229,6 +237,9 @@ Value snapshotJsonValue(const Engine& engine) {
     Value revealed = Value::array();
     for (const Card& c : snap.revealedCards) revealed.push(cardJson(c));
     root.set("revealedCards", std::move(revealed));
+    root.set("activeShowcase", cardsJson(snap.activeShowcase));
+    root.set("showcaseCards", cardsJson(snap.activeShowcase));
+    if (!snap.activeShowcase.empty()) root.set("huogongShownCard", cardJson(snap.activeShowcase.front()));
 
     Value log = Value::array();
     const std::size_t logStart = snap.log.size() > 24 ? snap.log.size() - 24 : 0;
@@ -319,6 +330,9 @@ Value requestJsonValue(const Engine& engine, const ActionRequest& req) {
     o.set("skills", optionArrayJson(engine, req.skills));
     o.set("methods", optionArrayJson(engine, req.methods));
     o.set("recastable", intArray(req.recastable));
+    o.set("showcaseCards", cardsJson(req.showcaseCards));
+    o.set("activeShowcase", cardsJson(req.showcaseCards));
+    if (!req.showcaseCards.empty()) o.set("huogongShownCard", cardJson(req.showcaseCards.front()));
     return o;
 }
 

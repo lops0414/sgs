@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=20261229-hoverfix">
+<link rel="stylesheet" href="./style.css?v=20261229-anchor-fx">
 </head>
 <body>
   <div id="app" class="app">
@@ -63,24 +63,81 @@
             </div>
             <div class="float-layer" id="floatLayer"></div>
 
-            <!-- 牌桌中央：事件横幅舞台（与出牌轨道共用固定几何，横幅悬浮于轨道上方） -->
-            <div class="center-stage" id="centerStage">
-              <div class="center-banner hidden" id="centerBanner"></div>
+            <!-- 底部操作提示条/按钮区：作为牌桌内锚点 --table-bottom-edge，供中央安全区 anchor() 动态避让；
+                 绝对定位于牌桌底部上方，与原先悬浮在操作坞上方的几何位置一致 -->
+            <div class="dock-overlay" id="dockOverlay">
+              <div class="prompt-bar hidden" id="promptBar">
+                <div class="prompt-main">
+                  <span class="prompt-title" id="promptTitle"></span>
+                  <span class="prompt-text" id="promptText"></span>
+                </div>
+                <div class="timer-track hidden" id="timerTrack">
+                  <div class="timer-fill" id="timerFill"></div>
+                </div>
+              </div>
+
+              <div class="context-bar hidden" id="contextBar">
+                <div class="context-actions" id="contextActions"></div>
+              </div>
+
+              <div class="action-zone" id="actionZone">
+                <div class="float-hint hidden" id="floatHint" role="status" aria-live="polite"></div>
+                <div class="action-slot">
+                  <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
+                    <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
+                    <button class="btn ghost float-btn" id="btnRecast" type="button">重铸</button>
+                    <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
+                    <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <!-- 唯一中央单行出牌轨道：绝对定位于牌桌 53% 高度、锁死几何尺寸，卡牌纯 transform 水平平移 -->
-            <div id="table-card-lane" aria-hidden="true"></div>
-
-            <!-- 牌桌中央实体卡牌选择浮层：五谷丰登选牌 / 区域选牌（顺手牵羊、过河拆桥、反馈）/ 观星排序 -->
-            <div class="card-picker hidden" id="cardPicker" role="dialog" aria-modal="false" aria-labelledby="pickerTitle">
-              <div class="picker-head">
-                <span class="picker-title" id="pickerTitle"></span>
-                <span class="picker-prompt" id="pickerPrompt"></span>
+            <!-- 中央动态安全区：由 CSS Anchor Positioning 严格约束在四边座位/阶段胶囊与底部操作坞锚点之间；
+                 出牌轨道、实体选牌浮层、火攻展示牌、拼点面板全部在此安全区内部水平垂直居中 -->
+            <div class="center-safe" id="centerSafe">
+              <!-- 牌桌中央：事件横幅舞台（与出牌轨道共用安全区中心，横幅悬浮于轨道上方） -->
+              <div class="center-stage" id="centerStage">
+                <div class="center-banner hidden" id="centerBanner"></div>
               </div>
-              <div class="picker-cards" id="pickerCards"></div>
-              <div class="picker-foot">
-                <span class="picker-hint" id="pickerHint"></span>
-                <button class="btn primary" id="btnPickerConfirm" type="button">确认</button>
+
+              <!-- 唯一中央单行出牌轨道：位于动态安全区正中，锁死几何尺寸，卡牌纯 transform 水平平移 -->
+              <div id="table-card-lane" aria-hidden="true"></div>
+
+              <!-- 牌桌中央实体卡牌选择浮层：五谷丰登选牌 / 区域选牌（顺手牵羊、过河拆桥、反馈）/ 观星排序 -->
+              <div class="card-picker hidden" id="cardPicker" role="dialog" aria-modal="false" aria-labelledby="pickerTitle">
+                <div class="picker-head">
+                  <span class="picker-title" id="pickerTitle"></span>
+                  <span class="picker-prompt" id="pickerPrompt"></span>
+                </div>
+                <div class="picker-cards" id="pickerCards"></div>
+                <div class="picker-foot">
+                  <span class="picker-hint" id="pickerHint"></span>
+                  <button class="btn primary" id="btnPickerConfirm" type="button">确认</button>
+                </div>
+              </div>
+
+              <!-- 火攻展示牌：目标亮出的完整实体牌在“是否弃同花色”决策期间常驻安全区中央 -->
+              <div class="card-picker huogong-showcase hidden" id="huogongShowcase" role="dialog" aria-modal="false" aria-labelledby="huogongShowcaseTitle">
+                <div class="picker-head">
+                  <span class="picker-title" id="huogongShowcaseTitle">火攻</span>
+                  <span class="picker-prompt" id="huogongShowcasePrompt"></span>
+                </div>
+                <div class="showcase-card-host" id="huogongShownCard"></div>
+              </div>
+
+              <!-- 拼点面板：复用暗金选牌浮层样式体系，选牌阶段暗置预览、亮牌阶段完整实体牌对决 -->
+              <div class="card-picker pindian-panel hidden" id="pindianPanel" role="dialog" aria-modal="false" aria-labelledby="pindianTitle">
+                <div class="picker-head pindian-head">
+                  <span class="picker-title" id="pindianTitle">拼点</span>
+                  <span class="picker-prompt" id="pindianPrompt"></span>
+                </div>
+                <div class="pindian-arena" id="pindianArena"></div>
+                <div class="pindian-result hidden" id="pindianResult"></div>
+                <div class="picker-foot pindian-foot" id="pindianFoot">
+                  <span class="picker-hint" id="pindianHint"></span>
+                  <button class="btn primary" id="btnPindianConfirm" type="button">确认拼点</button>
+                </div>
               </div>
             </div>
 
@@ -103,35 +160,6 @@
         </main>
 
         <footer class="dock" id="dock">
-          <!-- 操作坞：绝对定位悬浮在底部控制区正上方（牌桌与手牌区交界处），完全脱离文档流，不挤压牌桌与手牌 -->
-          <div class="dock-overlay" id="dockOverlay">
-            <div class="prompt-bar hidden" id="promptBar">
-              <div class="prompt-main">
-                <span class="prompt-title" id="promptTitle"></span>
-                <span class="prompt-text" id="promptText"></span>
-              </div>
-              <div class="timer-track hidden" id="timerTrack">
-                <div class="timer-fill" id="timerFill"></div>
-              </div>
-            </div>
-
-            <div class="context-bar hidden" id="contextBar">
-              <div class="context-actions" id="contextActions"></div>
-            </div>
-
-            <div class="action-zone" id="actionZone">
-              <div class="float-hint hidden" id="floatHint" role="status" aria-live="polite"></div>
-              <div class="action-slot">
-                <div class="action-float hidden" id="actionFloat" role="toolbar" aria-label="操作">
-                  <button class="btn primary float-btn" id="btnConfirm" type="button">确认</button>
-                  <button class="btn ghost float-btn" id="btnRecast" type="button">重铸</button>
-                  <button class="btn ghost float-btn" id="btnCancel" type="button">取消</button>
-                  <button class="btn ghost float-btn" id="btnEndPlay" type="button">结束出牌</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
           <div class="dock-grid" id="dockGrid">
             <!-- 左下：本人判定区（独立悬浮，仅有延时锦囊时显示）+ 装备区（纯 4 行装备槽） -->
             <div class="self-left" id="selfLeft">
@@ -321,6 +349,6 @@
     <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
   </div>
 
-<script type="module" src="./app.js?v=20261229-hoverfix"></script>
+<script type="module" src="./app.js?v=20261229-anchor-fx"></script>
 </body>
 </html>

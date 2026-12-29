@@ -544,6 +544,7 @@ GameSnapshot Engine::snapshot() const {
     s.deckCount = static_cast<int>(deck_.size());
     s.discardCount = static_cast<int>(discard_.size());
     s.pendingRequestId = (waiting_ && hasPending_) ? pending_.requestId : 0;
+    if (waiting_ && hasPending_) s.activeShowcase = pending_.showcaseCards;
     s.playerCountAlive = aliveCount();
 
     for (int seat = 0; seat < playerCount(); ++seat) {

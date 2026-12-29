@@ -702,24 +702,26 @@ void testFireGenerals() {
         setup.deck = deck;
         Engine engine(GameConfig{});
         check(engine.beginScenario(setup), "强袭场景可加载");
-        bool used = false, costChosen = false, targetChosen = false;
+        bool used = false, costChosen = false, targetChosen = false, targetListed = false, secondTargetAsked = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 0) {
                 if (!used) {
                     const ActionOption* sk = findSkillOption(req, "qiangxi");
-                    if (!sk) return false;
-                    applyOption(*sk, resp); used = true; return true;
+                    if (!sk || sk->targetIds != std::vector<int>({1}) || sk->minTargets != 1 || sk->maxTargets != 1) return false;
+                    targetListed = true;
+                    resp.type = ResponseType::UseSkill; resp.skillId = "qiangxi"; resp.targetIds = {1}; resp.cardIds = {};
+                    used = true; targetChosen = true; return true;
                 }
                 return false;
             }
-            if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "qiangxi_target") { pickOption(resp, 0); targetChosen = true; return true; }
+            if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "qiangxi_target") { secondTargetAsked = true; return false; }
             if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "qiangxi_cost") {
                 pickOption(resp, optionIndexContaining(req, "失去1点体力")); costChosen = true; return true;
             }
             return false;
         });
         const GameSnapshot snap = engine.snapshot();
-        check(dr.ok && dr.stopped && used && costChosen && targetChosen, "强袭：选择目标与失去1点体力代价并结算");
+        check(dr.ok && dr.stopped && used && costChosen && targetChosen && targetListed && !secondTargetAsked, "强袭：出牌选项预置合法目标，UseSkill 单步带目标提交后仅询问代价并结算");
         check(snap.players[0].hp == 3 && snap.players[1].hp == 3, "典韦失去1体力（4→3），对攻击范围内张飞造成1点伤害（4→3）");
         check(findSkillOption(*engine.pendingRequest(), "qiangxi") == nullptr, "强袭出牌阶段限一次，本回合不再列为可用技能");
     }
@@ -737,13 +739,19 @@ void testFireGenerals() {
             setup.deck = deck;
             Engine engine(GameConfig{});
             if (!engine.beginScenario(setup)) { check(false, "驱虎场景可加载"); return; }
-            bool used = false, first = false, second = false, victimChosen = false;
+            bool used = false, first = false, second = false, victimChosen = false, targetListed = false, secondTargetAsked = false;
             const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
                 if (req.kind == RequestKind::PlayAction && req.player == 0) {
-                    if (!used) { const ActionOption* sk = findSkillOption(req, "quhu"); if (!sk) return false; applyOption(*sk, resp); used = true; return true; }
+                    if (!used) {
+                        const ActionOption* sk = findSkillOption(req, "quhu");
+                        if (!sk || sk->targetIds != std::vector<int>({1}) || sk->minTargets != 1 || sk->maxTargets != 1) return false;
+                        targetListed = true;
+                        resp.type = ResponseType::UseSkill; resp.skillId = "quhu"; resp.targetIds = {1}; resp.cardIds = {};
+                        used = true; return true;
+                    }
                     return false;
                 }
-                if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "quhu_target") { pickOption(resp, optionIndexContaining(req, "张飞")); return true; }
+                if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "quhu_target") { secondTargetAsked = true; return false; }
                 if (req.kind == RequestKind::ChooseCards && req.player == 0 && req.purpose == "pindian_initiator") {
                     resp.type = ResponseType::Choose; resp.cardIds = {win ? high : low}; first = true; return true;
                 }
@@ -757,7 +765,7 @@ void testFireGenerals() {
             });
             const GameSnapshot snap = engine.snapshot();
             const std::vector<RenderEvent> events = engine.drainEvents();
-            check(dr.ok && dr.stopped && used && first && second, std::string("驱虎拼点流程完成（") + (win ? "荀彧赢" : "荀彧没赢") + "）");
+            check(dr.ok && dr.stopped && used && first && second && targetListed && !secondTargetAsked, std::string("驱虎单步选目标确认直接进入拼点（无二次选择，") + (win ? "荀彧赢" : "荀彧没赢") + "）");
             if (win) {
                 check(victimChosen && snap.players[2].hp == 3 && snap.players[0].hp == 3, "驱虎赢：张飞对其攻击范围内赵云造成1点伤害（4→3），荀彧不受伤");
             } else {
@@ -843,7 +851,7 @@ void testFireGenerals() {
         setup.deck = deck;
         Engine engine(GameConfig{});
         check(engine.beginScenario(setup), "火计场景可加载");
-        bool played = false, shownOk = false, discarded = false;
+        bool played = false, shownOk = false, discarded = false, showcaseOk = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 0) {
                 if (!played) {
@@ -857,6 +865,8 @@ void testFireGenerals() {
                 resp.type = ResponseType::Choose; resp.cardIds = {shown}; shownOk = true; return true;
             }
             if (req.kind == RequestKind::ChooseCards && req.player == 0 && req.purpose == "huogong_discard") {
+                showcaseOk = req.showcaseCards.size() == 1 && req.showcaseCards[0].id == shown && req.showcaseCards[0].type == CardType::Tao &&
+                             engine.snapshot().activeShowcase.size() == 1 && engine.snapshot().activeShowcase[0].id == shown;
                 resp.type = ResponseType::Choose; resp.cardIds = {match}; discarded = true; return true;
             }
             return false;
@@ -864,6 +874,7 @@ void testFireGenerals() {
         const GameSnapshot snap = engine.snapshot();
         const std::vector<RenderEvent> events = engine.drainEvents();
         check(dr.ok && dr.stopped && played && shownOk && discarded, "火计：红色手牌当火攻使用并完成展示/弃同花色流程");
+        check(showcaseOk && snap.activeShowcase.empty(), "火计转化火攻同样持续透传展示牌实体并在结算后清除");
         check(snap.players[1].hp == 3 && !containsId(snapshotHandIds(snap, 0), redSha) && !containsId(snapshotHandIds(snap, 0), match), "火计造成1点火焰伤害（4→3）并消耗两张手牌");
         bool useOk = false;
         for (const RenderEvent& ev : events) if (ev.type == RenderEventType::UseCard && ev.skillId == "huoji" && ev.cardType == static_cast<int>(CardType::HuoGong)) useOk = true;
@@ -981,11 +992,17 @@ void testFireGenerals2() {
         setup.deck = deck;
         Engine engine(GameConfig{});
         if (!engine.beginScenario(setup)) { check(false, "天义场景可加载"); return; }
-        bool used = false, first = false, second = false;
+        bool used = false, first = false, second = false, targetListed = false, secondTargetAsked = false;
         bool farTargetAllowed = false, pairAllowed = false, anyShaAfterLose = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 0) {
-                if (!used) { const ActionOption* sk = findSkillOption(req, "tianyi"); if (!sk) return false; applyOption(*sk, resp); used = true; return true; }
+                if (!used) {
+                    const ActionOption* sk = findSkillOption(req, "tianyi");
+                    if (!sk || sk->targetIds != std::vector<int>({1}) || sk->minTargets != 1 || sk->maxTargets != 1) return false;
+                    targetListed = true;
+                    resp.type = ResponseType::UseSkill; resp.skillId = "tianyi"; resp.targetIds = {1}; resp.cardIds = {};
+                    used = true; return true;
+                }
                 for (const ActionOption& a : req.actions) {
                     if (a.cardType != static_cast<int>(CardType::Sha) || a.cardIds != std::vector<int>{sha}) continue;
                     if (!win) anyShaAfterLose = true;
@@ -996,13 +1013,13 @@ void testFireGenerals2() {
                 }
                 return false;
             }
-            if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "tianyi_target") { pickOption(resp, optionIndexContaining(req, "张飞")); return true; }
+            if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "tianyi_target") { secondTargetAsked = true; return false; }
             if (req.kind == RequestKind::ChooseCards && req.player == 0 && req.purpose == "pindian_initiator") { resp.type = ResponseType::Choose; resp.cardIds = {win ? high : low}; first = true; return true; }
             if (req.kind == RequestKind::ChooseCards && req.player == 1 && req.purpose == "pindian_target") { resp.type = ResponseType::Choose; resp.cardIds = {win ? low : high}; second = true; return true; }
             return false;
         });
         const std::vector<RenderEvent> events = engine.drainEvents();
-        check(dr.ok && dr.stopped && used && first && second, std::string("天义拼点流程完成（") + (win ? "赢" : "没赢") + "）");
+        check(dr.ok && dr.stopped && used && first && second && targetListed && !secondTargetAsked, std::string("天义单步选目标确认直接进入拼点（无二次选择，") + (win ? "赢" : "没赢") + "）");
         check(countEvent(events, RenderEventType::Pindian) == 1, "天义触发拼点事件");
         if (win) {
             check(farTargetAllowed && pairAllowed, "天义赢：出杀无距离限制（可指定距离2的seat2），并可多指定一个目标（seat1+seat2组合）");
@@ -1716,19 +1733,25 @@ void testMountainGenerals1() {
         setup.deck = deck;
         Engine engine(GameConfig{});
         check(engine.beginScenario(setup), "挑衅场景可加载");
-        bool used = false, targetChosen = false, picked = false;
+        bool used = false, targetChosen = false, picked = false, targetListed = false, secondTargetAsked = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 0) {
-                if (!used) { const ActionOption* sk = findSkillOption(req, "tiaoxin"); if (!sk) return false; applyOption(*sk, resp); used = true; return true; }
+                if (!used) {
+                    const ActionOption* sk = findSkillOption(req, "tiaoxin");
+                    if (!sk || sk->targetIds != std::vector<int>({1}) || sk->minTargets != 1 || sk->maxTargets != 1) return false;
+                    targetListed = true;
+                    resp.type = ResponseType::UseSkill; resp.skillId = "tiaoxin"; resp.targetIds = {1}; resp.cardIds = {};
+                    used = true; targetChosen = true; return true;
+                }
                 return false;
             }
-            if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "tiaoxin_target") { targetChosen = true; pickOption(resp, optionIndexContaining(req, "张飞")); return true; }
+            if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "tiaoxin_target") { secondTargetAsked = true; return false; }
             if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "tiaoxin") { picked = true; pickOption(resp, optionIndexContaining(req, "手牌")); return true; }
             if (req.kind == RequestKind::AskCard && req.player == 1) { resp.type = ResponseType::Pass; return true; }
             return false;
         });
         const GameSnapshot snap = engine.snapshot();
-        check(dr.ok && dr.stopped && used && targetChosen && picked, "挑衅：令目标选择是否对姜维出杀，未出杀则弃置其一张牌");
+        check(dr.ok && dr.stopped && used && targetChosen && picked && targetListed && !secondTargetAsked, "挑衅：预置合法目标，UseSkill 单步带目标提交后令目标选择是否出杀，未出杀则弃牌");
         check(snap.players[1].handCount == 1 && snap.players[0].hp == 4, "张飞未出杀被弃置1张手牌（2→1），姜维体力不变");
     }
     {
@@ -1899,20 +1922,27 @@ void testMountainGenerals2() {
         setup.firstSeat = 1;
         Engine engine(GameConfig{});
         check(engine.beginScenario(setup), "制霸场景可加载");
-        bool used = false, first = false, second = false, gainAsked = false, noAgain = false;
+        bool used = false, first = false, second = false, gainAsked = false, noAgain = false, targetListed = false, secondTargetAsked = false;
         const DriveResult dr = drive(engine, [&](const ActionRequest& req, ActionResponse& resp) -> bool {
             if (req.kind == RequestKind::PlayAction && req.player == 1) {
-                if (!used) { const ActionOption* sk = findSkillOption(req, "zhiba"); if (!sk) return false; applyOption(*sk, resp); used = true; return true; }
+                if (!used) {
+                    const ActionOption* sk = findSkillOption(req, "zhiba");
+                    if (!sk || sk->targetIds != std::vector<int>({0}) || sk->minTargets != 1 || sk->maxTargets != 1) return false;
+                    targetListed = true;
+                    resp.type = ResponseType::UseSkill; resp.skillId = "zhiba"; resp.targetIds = {0}; resp.cardIds = {};
+                    used = true; return true;
+                }
                 noAgain = findSkillOption(req, "zhiba") == nullptr;
                 return false;
             }
+            if (req.kind == RequestKind::ChooseOption && req.player == 1 && req.purpose == "zhiba_target") { secondTargetAsked = true; return false; }
             if (req.kind == RequestKind::ChooseCards && req.player == 1 && req.purpose == "pindian_initiator") { resp.type = ResponseType::Choose; resp.cardIds = {low}; first = true; return true; }
             if (req.kind == RequestKind::ChooseCards && req.player == 0 && req.purpose == "pindian_target") { resp.type = ResponseType::Choose; resp.cardIds = {high}; second = true; return true; }
             if (req.kind == RequestKind::ChooseOption && req.player == 0 && req.purpose == "zhiba_gain") { gainAsked = true; pickOption(resp, optionIndexContaining(req, "发动")); return true; }
             return false;
         });
         const GameSnapshot snap = engine.snapshot();
-        check(dr.ok && dr.stopped && used && first && second && gainAsked && noAgain, "制霸：其他吴势力甘宁与主公拼点，没赢后主公选择获得两张拼点牌，同阶段限一次");
+        check(dr.ok && dr.stopped && used && first && second && gainAsked && noAgain && targetListed && !secondTargetAsked, "制霸：单步带主公目标提交直接进入拼点，无二次选择；没赢后主公选择获得两张拼点牌，同阶段限一次");
         check(sameIdSet(snapshotHandIds(snap, 0), {low, high}) && !containsId(snapshotHandIds(snap, 1), low), "孙策获得甘宁的低点与自己的高点两张拼点牌");
     }
     {

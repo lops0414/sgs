@@ -797,7 +797,7 @@ Task<bool> Engine::performDimeng(int owner) {
 // ===========================================================================
 // Wei / Qun / Shu active composites
 // ===========================================================================
-Task<bool> Engine::performQiangxi(int owner) {
+Task<bool> Engine::performQiangxi(int owner, const ActionResponse& resp) {
     if (finished_ || !alive(owner)) co_return false;
     std::vector<std::string> topts;
     std::vector<int> tseats;
@@ -808,10 +808,17 @@ Task<bool> Engine::performQiangxi(int owner) {
         tseats.push_back(t);
     }
     if (tseats.empty()) co_return false;
-    const int tidx = co_await chooseOption(owner, "强袭", "选择你攻击范围内的一名角色", topts, tseats, "qiangxi", "qiangxi_target",
-                                           owner, -1, -1, true);
-    if (finished_ || tidx < 0 || tidx >= static_cast<int>(tseats.size()) || !alive(owner)) co_return true;
-    const int target = tseats[static_cast<std::size_t>(tidx)];
+    int target = -1;
+    if (!resp.targetIds.empty()) {
+        // 单步提交：UseSkill 已携带目标，直接校验并消费，不再二次询问目标。
+        if (resp.targetIds.size() != 1 || std::find(tseats.begin(), tseats.end(), resp.targetIds[0]) == tseats.end()) co_return false;
+        target = resp.targetIds[0];
+    } else {
+        const int tidx = co_await chooseOption(owner, "强袭", "选择你攻击范围内的一名角色", topts, tseats, "qiangxi", "qiangxi_target",
+                                               owner, -1, -1, true);
+        if (finished_ || tidx < 0 || tidx >= static_cast<int>(tseats.size()) || !alive(owner)) co_return true;
+        target = tseats[static_cast<std::size_t>(tidx)];
+    }
     std::vector<std::string> costs = {"失去1点体力"};
     std::vector<int> costCards = {-1};
     for (int id : player(owner).hand) {
@@ -850,7 +857,7 @@ Task<bool> Engine::performQiangxi(int owner) {
     co_return true;
 }
 
-Task<bool> Engine::performQuhu(int owner) {
+Task<bool> Engine::performQuhu(int owner, const ActionResponse& resp) {
     if (finished_ || !alive(owner) || player(owner).hand.empty()) co_return false;
     std::vector<std::string> opts;
     std::vector<int> seats;
@@ -862,10 +869,16 @@ Task<bool> Engine::performQuhu(int owner) {
         }
     }
     if (seats.empty()) co_return false;
-    const int idx = co_await chooseOption(owner, "驱虎", "选择一名体力值大于你的角色进行拼点", opts, seats, "quhu", "quhu_target",
-                                          owner, -1, -1, true);
-    if (finished_ || idx < 0 || idx >= static_cast<int>(seats.size()) || !alive(owner)) co_return true;
-    const int target = seats[static_cast<std::size_t>(idx)];
+    int target = -1;
+    if (!resp.targetIds.empty()) {
+        if (resp.targetIds.size() != 1 || std::find(seats.begin(), seats.end(), resp.targetIds[0]) == seats.end()) co_return false;
+        target = resp.targetIds[0];
+    } else {
+        const int idx = co_await chooseOption(owner, "驱虎", "选择一名体力值大于你的角色进行拼点", opts, seats, "quhu", "quhu_target",
+                                              owner, -1, -1, true);
+        if (finished_ || idx < 0 || idx >= static_cast<int>(seats.size()) || !alive(owner)) co_return true;
+        target = seats[static_cast<std::size_t>(idx)];
+    }
     const PindianResult pr = co_await performPindian(owner, target);
     if (finished_ || !pr.ok) co_return true;
     markSkillUse(owner, "quhu.used");
@@ -901,7 +914,7 @@ Task<bool> Engine::performQuhu(int owner) {
     co_return true;
 }
 
-Task<bool> Engine::performTianyi(int owner) {
+Task<bool> Engine::performTianyi(int owner, const ActionResponse& resp) {
     if (finished_ || !alive(owner) || player(owner).hand.empty()) co_return false;
     std::vector<std::string> opts;
     std::vector<int> seats;
@@ -911,10 +924,16 @@ Task<bool> Engine::performTianyi(int owner) {
         seats.push_back(t);
     }
     if (seats.empty()) co_return false;
-    const int idx = co_await chooseOption(owner, "天义", "选择一名有手牌的其他角色拼点", opts, seats, "tianyi", "tianyi_target",
-                                          owner, -1, -1, true);
-    if (finished_ || idx < 0 || idx >= static_cast<int>(seats.size()) || !alive(owner)) co_return true;
-    const int target = seats[static_cast<std::size_t>(idx)];
+    int target = -1;
+    if (!resp.targetIds.empty()) {
+        if (resp.targetIds.size() != 1 || std::find(seats.begin(), seats.end(), resp.targetIds[0]) == seats.end()) co_return false;
+        target = resp.targetIds[0];
+    } else {
+        const int idx = co_await chooseOption(owner, "天义", "选择一名有手牌的其他角色拼点", opts, seats, "tianyi", "tianyi_target",
+                                              owner, -1, -1, true);
+        if (finished_ || idx < 0 || idx >= static_cast<int>(seats.size()) || !alive(owner)) co_return true;
+        target = seats[static_cast<std::size_t>(idx)];
+    }
     const PindianResult pr = co_await performPindian(owner, target);
     if (finished_ || !pr.ok) co_return true;
     markSkillUse(owner, "tianyi.used");
@@ -962,7 +981,7 @@ Task<bool> Engine::performLuanji(int owner) {
     co_return true;
 }
 
-Task<bool> Engine::performTiaoxin(int owner) {
+Task<bool> Engine::performTiaoxin(int owner, const ActionResponse& resp) {
     if (finished_ || !alive(owner)) co_return false;
     std::vector<std::string> opts;
     std::vector<int> seats;
@@ -973,10 +992,16 @@ Task<bool> Engine::performTiaoxin(int owner) {
         seats.push_back(t);
     }
     if (seats.empty()) co_return false;
-    const int idx = co_await chooseOption(owner, "挑衅", "选择一名攻击范围内含有你的角色，令其选择是否对你使用【杀】", opts, seats,
-                                          "tiaoxin", "tiaoxin_target", owner, -1, -1, true);
-    if (finished_ || idx < 0 || idx >= static_cast<int>(seats.size()) || !alive(owner)) co_return true;
-    const int target = seats[static_cast<std::size_t>(idx)];
+    int target = -1;
+    if (!resp.targetIds.empty()) {
+        if (resp.targetIds.size() != 1 || std::find(seats.begin(), seats.end(), resp.targetIds[0]) == seats.end()) co_return false;
+        target = resp.targetIds[0];
+    } else {
+        const int idx = co_await chooseOption(owner, "挑衅", "选择一名攻击范围内含有你的角色，令其选择是否对你使用【杀】", opts, seats,
+                                              "tiaoxin", "tiaoxin_target", owner, -1, -1, true);
+        if (finished_ || idx < 0 || idx >= static_cast<int>(seats.size()) || !alive(owner)) co_return true;
+        target = seats[static_cast<std::size_t>(idx)];
+    }
     markSkillUse(owner, "tiaoxin.used");
     const bool used = co_await askPlaySha(target, owner, nullptr,
                                           "挑衅：是否对 " + player(owner).general.name + " 使用一张【杀】？否则其弃置你一张牌",
@@ -1528,7 +1553,7 @@ Task<bool> Engine::performHuangtian(int owner) {
     co_return true;
 }
 
-Task<bool> Engine::performZhiba(int owner) {
+Task<bool> Engine::performZhiba(int owner, const ActionResponse& resp) {
     if (finished_ || !alive(owner) || hasSkill(owner, "zhiba") || player(owner).general.kingdom != Kingdom::Wu) co_return false;
     if (skillUseCount(owner, "zhiba.used") > 0 || player(owner).hand.empty()) co_return false;
     int lord = -1;
@@ -1539,6 +1564,7 @@ Task<bool> Engine::performZhiba(int owner) {
         }
     }
     if (lord < 0 || player(lord).hand.empty()) co_return false;
+    if (!resp.targetIds.empty() && (resp.targetIds.size() != 1 || resp.targetIds[0] != lord)) co_return false;
     if (isLimitedUsed(lord, "hunzi")) {
         const bool accept = co_await askYesNo(lord, "制霸", "是否接受 " + player(owner).general.name + " 的【制霸】拼点？（已觉醒可拒绝）",
                                               "zhiba", "zhiba_accept", owner, owner);
