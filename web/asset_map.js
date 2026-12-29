@@ -48,10 +48,10 @@ export const GENERAL_ART = {
 export const CARD_ART = {
   // 基本牌
   '杀': 'sha',
-  // 火杀 / 雷杀：本地无名杀官方以 image/card/sha.png 为底图（同步脚本原字节复制为语义化文件名），
-  // 官方通过 .card.fullskin.fire/.thunder 的牌名色与描边区分属性；前端按 nature 精确取图，不拿其他牌图顶包、不染色插画。
-  '火杀': 'sha_fire',
-  '雷杀': 'sha_thunder',
+  // 火杀 / 雷杀与普通【杀】100% 复用同一张本地无名杀官方 sha.png 原图；
+  // 属性差异仅通过 .card-title-text 的火焰/雷电字效与微型 SVG 纹饰表达，不加载其他牌图、不染色插画。
+  '火杀': 'sha',
+  '雷杀': 'sha',
   '闪': 'shan',
   '桃': 'tao',
   '酒': 'jiu',
@@ -111,8 +111,7 @@ export function cardArtKey(nameOrCard) {
     ? nameOrCard
     : (nameOrCard && (nameOrCard.typeName || nameOrCard.name)) || '';
   const nature = typeof nameOrCard === 'object' && nameOrCard ? nameOrCard.nature : '';
-  if (nature === 'fire') return 'sha_fire';
-  if (nature === 'thunder') return 'sha_thunder';
+  if (nature === 'fire' || nature === 'thunder') return 'sha';
   return CARD_ART[name] || '';
 }
 

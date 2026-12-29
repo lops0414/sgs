@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-official2d';
+const ASSET_VERSION = '20261229-titlefx';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -1583,18 +1583,13 @@ class SgsCardElement extends HTMLElement {
     const corner =
       `<span class="card-corner"><span class="card-rank">${esc(card.rankName || '')}</span>` +
       `<span class="card-suit">${esc(card.suitSymbol || '')}</span></span>`;
-    const nature = card.nature === 'fire' || card.nature === 'thunder' ? card.nature : '';
-    const natureMark = nature
-      ? `<span class="card-nature-mark ${nature}" aria-hidden="true">${nature === 'fire' ? '火' : '雷'}</span>`
-      : '';
     return (
       (artUrl
         ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"${o.lazy ? ' loading="lazy"' : ''}></span>`
         : '') +
       corner +
-      `<span class="card-name">${esc(card.typeName || '牌')}</span>` +
+      `<span class="card-name"><span class="card-title-text">${esc(card.typeName || '牌')}</span></span>` +
       `<span class="card-type-hint">${esc(o.typeHint || card.categoryName || '牌')}</span>` +
-      natureMark +
       (o.orderIndex ? `<span class="card-order">${o.orderIndex}</span>` : '') +
       (o.badge ? `<span class="card-badge">${esc(o.badge)}</span>` : '')
     );
@@ -1623,6 +1618,7 @@ class SgsCardElement extends HTMLElement {
     } else if (variant === 'picker') {
       this.className = `sgs-card card picker-face ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
       if (CATEGORY_KEYS[card.category]) this.dataset.category = CATEGORY_KEYS[card.category];
+      if (card.nature) this.dataset.nature = card.nature;
       this.innerHTML = SgsCardElement.faceHtml(card, {});
     } else {
       this.className = `sgs-card card played-card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}${o.kind === 'discard' ? ' discard-card' : ''}`;
