@@ -2624,9 +2624,8 @@ button {
   white-space: nowrap;
 }
 
-/* 属性杀标题修饰：严格采用指定新版水墨 SVG 样例，牌名绝对居中，背景水墨以 multiply 融入宣纸；不使用 defs/ID。 */
+/* 属性杀文字一体化水墨修饰：SVG 紧锚“杀”字右缘，零断层；牌名文字仍严格居中。 */
 .sgs-card .card-name {
-  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2634,16 +2633,12 @@ button {
   overflow: visible;
 }
 
-.sgs-card .card-nature-fx {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 92cqw;
-  height: auto;
-  pointer-events: none;
-  z-index: 0;
-  mix-blend-mode: multiply;
+.sgs-card .card-name-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.15;
+  overflow: visible;
 }
 
 .sgs-card .card-name-text {
@@ -2651,20 +2646,35 @@ button {
   z-index: 1;
 }
 
+.sgs-card .card-nature-fx {
+  position: absolute;
+  left: calc(100% - 0.34em);
+  top: 50%;
+  transform: translateY(-54%);
+  height: 1.48em;
+  width: auto;
+  pointer-events: none;
+  z-index: 0;
+  mix-blend-mode: multiply;
+  overflow: visible;
+}
+
 .sgs-card .card-name--fire .card-name-text {
-  color: #8c170f;
-  text-shadow: 0 0 3px rgba(242, 232, 211, 0.94), 0 0 6px rgba(242, 232, 211, 0.78);
+  font-weight: 700;
+  background: linear-gradient(180deg, #d13b15 0%, #9c170e 58%, #6d0e08 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 1px rgba(161, 25, 16, 0.22));
 }
 
 .sgs-card .card-name--thunder .card-name-text {
-  color: #162957;
-  text-shadow: 0 0 3px rgba(242, 232, 211, 0.94), 0 0 6px rgba(242, 232, 211, 0.78);
-}
-
-/* 让火焰/闪电下尖端透出到基本牌小字后方，同时小字仍在最上层可读。 */
-.sgs-card[data-nature="fire"] .card-type-hint,
-.sgs-card[data-nature="thunder"] .card-type-hint {
-  background: transparent;
+  font-weight: 700;
+  background: linear-gradient(180deg, #3263bf 0%, #162f6e 56%, #0d1c45 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 1px rgba(22, 47, 110, 0.24));
 }
 
 .sgs-card .card-order {

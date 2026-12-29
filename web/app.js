@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-titleink3';
+const ASSET_VERSION = '20261229-inlineink';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -1586,36 +1586,31 @@ class SgsCardElement extends HTMLElement {
     const title = esc(card.typeName || '牌');
     const nameBlock = card.nature === 'fire'
       ? `<div class="card-name card-name--fire">
-  <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 120 36" aria-hidden="true">
-    <!-- 右上主卷焰：饱满起势 -> S形卷曲 -> 针尖上扬收尾 -->
-    <path d="M75 13 C82 5, 91 5, 98 9 C104 12, 110 8, 116 3 C111 11, 104 15, 96 13 C89 10, 82 11, 76 16 Z" fill="#a81b12" fill-opacity="0.78"/>
-    <!-- 右中发散火舌：下兜弯弧再上卷收尖，与主卷焰保留清晰宣纸留白 -->
-    <path d="M76 20 C83 23, 89 22, 94 17 C98 13, 104 12, 109 13 C103 15, 98 19, 93 23 C87 28, 80 26, 75 22 Z" fill="#cc3918" fill-opacity="0.70"/>
-    <!-- 右下细卷余焰：纤细波浪发散 -->
-    <path d="M74 26 C80 29, 86 30, 92 27 C95 25, 98 24, 101 22 C97 27, 92 31, 86 32 C81 33, 76 30, 73 28 Z" fill="#a81b12" fill-opacity="0.58"/>
-    <!-- 底部极微飞烬 -->
-    <path d="M83 33 C87 35, 91 34, 95 32 C92 35, 87 36, 82 34 Z" fill="#cc3918" fill-opacity="0.48"/>
-    <!-- 左侧顺风细火苗（同向右上方飘逸卷曲，平衡画面且不抢中心字） -->
-    <path d="M31 26 C27 21, 29 15, 35 12 C38 10, 40 7, 41 4 C40 9, 38 13, 35 17 C33 20, 33 23, 34 26 Z" fill="#b82415" fill-opacity="0.54"/>
-    <path d="M25 22 C24 19, 27 16, 31 14 C28 18, 27 21, 26 23 Z" fill="#cc3918" fill-opacity="0.44"/>
-  </svg>
-  <span class="card-name-text">${title}</span>
+  <span class="card-name-wrap">
+    <span class="card-name-text">${title}</span>
+    <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 40 28" aria-hidden="true">
+      <!-- 主卷焰：自字右起势，S 形回旋后向右上方针尖收尾 -->
+      <path d="M1 13.5 C7 7, 15 5.5, 22.5 7.5 C29 9.2, 34 6.5, 39 1.5 C34.5 9.5, 28.5 13, 21.5 11.5 C14.5 10, 9 13, 3.5 16.5 C1.2 18, -0.5 15.2, 1 13.5 Z" fill="#a11910" fill-opacity="0.92"/>
+      <!-- 中层卷曲火舌：与主卷焰保留清晰宣纸负空间 -->
+      <path d="M3 18.5 C9.5 18.5, 15 16.2, 20.5 15 C25.5 13.8, 29.5 14, 33.5 12 C29.5 16.5, 25 19, 19.5 19.8 C13.5 20.6, 8 21.2, 3 20.2 C1.5 19.9, 1.5 18.5, 3 18.5 Z" fill="#c22d14" fill-opacity="0.86"/>
+      <!-- 下层飘逸余焰：轻盈发散收尖 -->
+      <path d="M4 22.8 C10 24, 16.5 23.6, 22 22 C24.5 21.2, 26.8 20.4, 28.5 19.5 C25.5 22.5, 21 25, 15.5 25.8 C10.5 26.5, 6 25.2, 3.5 24.2 C2.5 23.8, 2.8 22.7, 4 22.8 Z" fill="#d44619" fill-opacity="0.72"/>
+    </svg>
+  </span>
 </div>`
       : card.nature === 'thunder'
         ? `<div class="card-name card-name--thunder">
-  <svg class="card-nature-fx card-nature-fx--thunder" viewBox="0 0 120 36" aria-hidden="true">
-    <!-- 正后方清透主闪电 ⚡（低透明衬底，确保牌名清晰） -->
-    <path d="M74 1 L49 18 L61 18 L46 35 L72 16 L59 16 Z" fill="#1a3578" fill-opacity="0.26"/>
-    <!-- 右侧主破空裂雷（粗起锋收尖的实心折角雷矛） -->
-    <path d="M75 18 L93 8 L90 14 L116 4 L94 19 L97 13 L76 22 Z" fill="#1b377a" fill-opacity="0.78"/>
-    <!-- 右下分叉电锋（实心细雷叉） -->
-    <path d="M76 22 L91 23 L88 25 L104 31 L86 29 L89 26.8 L76 25.5 Z" fill="#2f5db0" fill-opacity="0.60"/>
-    <!-- 左侧同角度实心小闪电 ⚡（干脆利落，绝非 z 细线） -->
-    <path d="M41 12 L29 19 L33.5 19 L24 28 L39 20.5 L35 20.5 L42 14.5 Z" fill="#1b377a" fill-opacity="0.52"/>
-  </svg>
-  <span class="card-name-text">${title}</span>
+  <span class="card-name-wrap">
+    <span class="card-name-text">${title}</span>
+    <svg class="card-nature-fx card-nature-fx--thunder" viewBox="0 0 40 28" aria-hidden="true">
+      <!-- 主裂雷：自字右劈出，折角利落饱满、尖端如矛 -->
+      <path d="M1 17.5 L17.5 7.5 L15.8 12.2 L39 2 L11.5 19.2 L13.2 14.4 L2 20.5 Z" fill="#162f6e" fill-opacity="0.92"/>
+      <!-- 同向伴生细雷锋：与主雷保持清晰留白，呼应劈裂动势 -->
+      <path d="M4 23.2 L16.5 19.3 L15.5 21.3 L28.5 16.5 L12.5 24.4 L13.4 22.4 L4.5 25 Z" fill="#2f5eb8" fill-opacity="0.72"/>
+    </svg>
+  </span>
 </div>`
-        : `<span class="card-name"><span class="card-name-text">${title}</span></span>`;
+        : `<span class="card-name"><span class="card-name-wrap"><span class="card-name-text">${title}</span></span></span>`;
     return (
       (artUrl
         ? `<span class="card-art-wrap"><img class="card-art" src="${artUrl}" alt="" draggable="false"${o.lazy ? ' loading="lazy"' : ''}></span>`
