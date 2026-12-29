@@ -2638,8 +2638,8 @@ button {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -52%);
-  width: 82cqw;
+  transform: translate(-50%, -50%);
+  width: 92cqw;
   height: auto;
   pointer-events: none;
   z-index: 0;

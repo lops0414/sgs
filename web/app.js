@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-titleink2';
+const ASSET_VERSION = '20261229-titleink3';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -1586,24 +1586,32 @@ class SgsCardElement extends HTMLElement {
     const title = esc(card.typeName || '牌');
     const nameBlock = card.nature === 'fire'
       ? `<div class="card-name card-name--fire">
-  <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 120 40" aria-hidden="true">
-    <!-- 外层升腾三瓣主焰（底部圆润聚势，上方三缕焰舌微向右飘） -->
-    <path d="M58 37 C45 37, 36 31, 36 22 C36 16, 39 12, 43 9 C42 14, 45 17, 48 16 C49 9, 55 4, 63 1 C61 7, 64 11, 68 12 C72 9, 77 7, 82 6 C79 13, 83 18, 83 24 C83 32, 73 37, 58 37 Z" fill="#b82514" fill-opacity="0.30"/>
-    <!-- 内层炽热焰心 -->
-    <path d="M58 35 C50 35, 45 30, 46 24 C47 19, 53 15, 59 11 C58 16, 62 18, 66 16 C69 19, 72 23, 71 27 C70 32, 65 35, 58 35 Z" fill="#e05319" fill-opacity="0.36"/>
+  <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 120 36" aria-hidden="true">
+    <!-- 右上主卷焰：饱满起势 -> S形卷曲 -> 针尖上扬收尾 -->
+    <path d="M75 13 C82 5, 91 5, 98 9 C104 12, 110 8, 116 3 C111 11, 104 15, 96 13 C89 10, 82 11, 76 16 Z" fill="#a81b12" fill-opacity="0.78"/>
+    <!-- 右中发散火舌：下兜弯弧再上卷收尖，与主卷焰保留清晰宣纸留白 -->
+    <path d="M76 20 C83 23, 89 22, 94 17 C98 13, 104 12, 109 13 C103 15, 98 19, 93 23 C87 28, 80 26, 75 22 Z" fill="#cc3918" fill-opacity="0.70"/>
+    <!-- 右下细卷余焰：纤细波浪发散 -->
+    <path d="M74 26 C80 29, 86 30, 92 27 C95 25, 98 24, 101 22 C97 27, 92 31, 86 32 C81 33, 76 30, 73 28 Z" fill="#a81b12" fill-opacity="0.58"/>
+    <!-- 底部极微飞烬 -->
+    <path d="M83 33 C87 35, 91 34, 95 32 C92 35, 87 36, 82 34 Z" fill="#cc3918" fill-opacity="0.48"/>
+    <!-- 左侧顺风细火苗（同向右上方飘逸卷曲，平衡画面且不抢中心字） -->
+    <path d="M31 26 C27 21, 29 15, 35 12 C38 10, 40 7, 41 4 C40 9, 38 13, 35 17 C33 20, 33 23, 34 26 Z" fill="#b82415" fill-opacity="0.54"/>
+    <path d="M25 22 C24 19, 27 16, 31 14 C28 18, 27 21, 26 23 Z" fill="#cc3918" fill-opacity="0.44"/>
   </svg>
   <span class="card-name-text">${title}</span>
 </div>`
       : card.nature === 'thunder'
         ? `<div class="card-name card-name--thunder">
-  <svg class="card-nature-fx card-nature-fx--thunder" viewBox="0 0 120 40" aria-hidden="true">
-    <!-- 主体锐利闪电符号 ⚡（经典单向 Z 字折角，中心精准对齐文字） -->
-    <path d="M76 1 L46 20 L61 20 L43 39 L75 17 L59 17 Z" fill="#1d387a" fill-opacity="0.38"/>
-    <!-- 内核高亮青蓝雷锋（增强闪电立体层次） -->
-    <path d="M71 5 L52 19 L62 19 L49 34 L69 18 L58 18 Z" fill="#3a6bc4" fill-opacity="0.28"/>
-    <!-- 右上与左下外侧极细折线电芒（远离中心，不与主干交叉） -->
-    <path d="M82 9 L89 6 L86 12 L93 10" fill="none" stroke="#2c5299" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.45"/>
-    <path d="M38 30 L31 33 L34 27 L27 29" fill="none" stroke="#2c5299" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.45"/>
+  <svg class="card-nature-fx card-nature-fx--thunder" viewBox="0 0 120 36" aria-hidden="true">
+    <!-- 正后方清透主闪电 ⚡（低透明衬底，确保牌名清晰） -->
+    <path d="M74 1 L49 18 L61 18 L46 35 L72 16 L59 16 Z" fill="#1a3578" fill-opacity="0.26"/>
+    <!-- 右侧主破空裂雷（粗起锋收尖的实心折角雷矛） -->
+    <path d="M75 18 L93 8 L90 14 L116 4 L94 19 L97 13 L76 22 Z" fill="#1b377a" fill-opacity="0.78"/>
+    <!-- 右下分叉电锋（实心细雷叉） -->
+    <path d="M76 22 L91 23 L88 25 L104 31 L86 29 L89 26.8 L76 25.5 Z" fill="#2f5db0" fill-opacity="0.60"/>
+    <!-- 左侧同角度实心小闪电 ⚡（干脆利落，绝非 z 细线） -->
+    <path d="M41 12 L29 19 L33.5 19 L24 28 L39 20.5 L35 20.5 L42 14.5 Z" fill="#1b377a" fill-opacity="0.52"/>
   </svg>
   <span class="card-name-text">${title}</span>
 </div>`
