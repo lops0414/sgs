@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-inlineink';
+const ASSET_VERSION = '20261229-inlineink2';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -1588,14 +1588,14 @@ class SgsCardElement extends HTMLElement {
       ? `<div class="card-name card-name--fire">
   <span class="card-name-wrap">
     <span class="card-name-text">${title}</span>
-    <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 40 28" aria-hidden="true">
-      <!-- 主卷焰：自字右起势，S 形回旋后向右上方针尖收尾 -->
-      <path d="M1 13.5 C7 7, 15 5.5, 22.5 7.5 C29 9.2, 34 6.5, 39 1.5 C34.5 9.5, 28.5 13, 21.5 11.5 C14.5 10, 9 13, 3.5 16.5 C1.2 18, -0.5 15.2, 1 13.5 Z" fill="#a11910" fill-opacity="0.92"/>
-      <!-- 中层卷曲火舌：与主卷焰保留清晰宣纸负空间 -->
-      <path d="M3 18.5 C9.5 18.5, 15 16.2, 20.5 15 C25.5 13.8, 29.5 14, 33.5 12 C29.5 16.5, 25 19, 19.5 19.8 C13.5 20.6, 8 21.2, 3 20.2 C1.5 19.9, 1.5 18.5, 3 18.5 Z" fill="#c22d14" fill-opacity="0.86"/>
-      <!-- 下层飘逸余焰：轻盈发散收尖 -->
-      <path d="M4 22.8 C10 24, 16.5 23.6, 22 22 C24.5 21.2, 26.8 20.4, 28.5 19.5 C25.5 22.5, 21 25, 15.5 25.8 C10.5 26.5, 6 25.2, 3.5 24.2 C2.5 23.8, 2.8 22.7, 4 22.8 Z" fill="#d44619" fill-opacity="0.72"/>
-    </svg>
+    <svg class="card-nature-fx card-nature-fx--fire" viewBox="0 0 36 28" aria-hidden="true">
+    <!-- 顶部中空大卷弧主焰：自字右腾空拱起，向右上方高昂收尖，下方留出通透宣纸弧空 -->
+    <path d="M2 16.5 C3.5 9.5, 9 4.5, 17.5 4.2 C23.5 4, 28.5 2.5, 34 0.5 C29.5 5.8, 24 8.8, 17.5 8.8 C11.5 8.8, 7.2 11.8, 5 17.5 C3.8 19.2, 1.5 18.4, 2 16.5 Z" fill="#a81d13" fill-opacity="0.90"/>
+    <!-- 中部内卷火舌：先微落再向上蹿卷，与主焰间保留宽敞负空间，彻底打破横条堆叠感 -->
+    <path d="M6.5 19.5 C11 20.5, 15.5 18.5, 19.5 14.5 C22 12, 25 10.8, 28.5 10.8 C25 13.8, 22.8 17.5, 18.8 20.8 C14.5 24, 9.5 23.5, 5.8 21.5 C4.8 21, 5.2 19.2, 6.5 19.5 Z" fill="#c93616" fill-opacity="0.84"/>
+    <!-- 底部跃动小飞焰：轻盈向上勾卷，点缀余势 -->
+    <path d="M11.5 25 C15.5 25.2, 19.5 23.5, 23.5 19.8 C21.8 23.8, 18.2 26.8, 13.2 26.8 C11 26.8, 10 25.5, 11.5 25 Z" fill="#b82414" fill-opacity="0.72"/>
+  </svg>
   </span>
 </div>`
       : card.nature === 'thunder'

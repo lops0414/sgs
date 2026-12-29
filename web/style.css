@@ -2659,22 +2659,28 @@ button {
   overflow: visible;
 }
 
+.sgs-card .card-nature-fx--fire {
+  left: calc(100% - 0.30em);
+  transform: translateY(-58%);
+  height: 1.56em;
+}
+
 .sgs-card .card-name--fire .card-name-text {
-  font-weight: 700;
-  background: linear-gradient(180deg, #d13b15 0%, #9c170e 58%, #6d0e08 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 0 1px rgba(161, 25, 16, 0.22));
+  color: #9e1b12;
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  filter: none;
+  text-shadow: none;
 }
 
 .sgs-card .card-name--thunder .card-name-text {
-  font-weight: 700;
-  background: linear-gradient(180deg, #3263bf 0%, #162f6e 56%, #0d1c45 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 0 1px rgba(22, 47, 110, 0.24));
+  color: #18326e;
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  filter: none;
+  text-shadow: none;
 }
 
 .sgs-card .card-order {
