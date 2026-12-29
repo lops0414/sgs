@@ -18,7 +18,7 @@ import { generalArtUrl, cardArtUrl } from './asset_map.js';
 const $ = (id) => document.getElementById(id);
 
 // 静态资源版本号：确保更新前端 / WASM 后浏览器不会继续使用旧的 app.js / sgs_wasm.*。
-const ASSET_VERSION = '20261229-modal-layer';
+const ASSET_VERSION = '20261229-visual-unify';
 // 卡背 URL 直接在 app.js 内计算，不依赖 asset_map.js 新增导出，避免旧缓存导致模块加载失败。
 const CARD_BACK_URL = new URL('./assets/cards/card_back.png', import.meta.url).href;
 
@@ -685,6 +685,7 @@ function bindUi() {
     });
   }
   bindSkillTooltip();
+  bindHeroDetailPopover();
 
   $('btnBootRetry').addEventListener('click', () => {
     initModuleAndGame();
@@ -1047,17 +1048,44 @@ function applyFeedLayout() {
     : (state.feedOpen ? '收起战报' : '战报');
 }
 
+// 全站唯一暗金 Tooltip：data-tip-title / data-tip-desc(或 data-tip-body) / data-tip-state。
+// 桌面悬停或键盘聚焦显示，自动视口边界防溢出；触屏长按显示并在松手后自动消隐，绝不滞留。
 function bindSkillTooltip() {
-  const tip = $('skillTooltip');
+  const tip = $('sgs-tooltip');
   if (!tip) return;
   let touchTimer = 0;
   let hideTimer = 0;
+  let activeTarget = null;
+
+  const hide = () => {
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+    activeTarget = null;
+    tip.classList.remove('show');
+  };
+
+  const position = (target) => {
+    const rect = target.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+    let x = rect.left + rect.width / 2 - tw / 2;
+    x = Math.max(8, Math.min(Math.max(8, vw - tw - 8), x));
+    let y = rect.top - th - 10;
+    if (y < 8) y = rect.bottom + 10;
+    y = Math.max(8, Math.min(Math.max(8, vh - th - 8), y));
+    tip.style.left = `${Math.round(x)}px`;
+    tip.style.top = `${Math.round(y)}px`;
+  };
 
   const show = (target) => {
     if (!target || !target.dataset || !target.dataset.tipTitle) return;
     clearTimeout(hideTimer);
+    hideTimer = 0;
+    activeTarget = target;
     const title = target.dataset.tipTitle || '';
-    const desc = target.dataset.tipDesc || '';
+    const desc = target.dataset.tipBody || target.dataset.tipDesc || '';
     const stateText = target.dataset.tipState || '';
     const stateLocked = target.dataset.tipStateLocked === '1';
     tip.innerHTML =
@@ -1065,31 +1093,21 @@ function bindSkillTooltip() {
       (desc ? `<span class="tip-desc">${esc(desc)}</span>` : '') +
       (stateText ? `<span class="tip-state${stateLocked ? ' locked' : ''}">${esc(stateText)}</span>` : '');
     tip.classList.add('show');
-    const rect = target.getBoundingClientRect();
-    const tw = tip.offsetWidth;
-    const th = tip.offsetHeight;
-    let x = rect.left + rect.width / 2 - tw / 2;
-    x = Math.max(8, Math.min(window.innerWidth - tw - 8, x));
-    let y = rect.top - th - 10;
-    if (y < 8) y = rect.bottom + 10;
-    y = Math.max(8, Math.min(window.innerHeight - th - 8, y));
-    tip.style.left = `${Math.round(x)}px`;
-    tip.style.top = `${Math.round(y)}px`;
-  };
-
-  const hide = () => {
-    tip.classList.remove('show');
+    position(target);
   };
 
   document.addEventListener('mouseover', (ev) => {
+    if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
     const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
-    if (target) show(target);
+    if (!target) return;
+    if (activeTarget === target && tip.classList.contains('show')) return;
+    show(target);
   });
   document.addEventListener('mouseout', (ev) => {
     const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
     if (!target) return;
     if (ev.relatedTarget && target.contains(ev.relatedTarget)) return;
-    hide();
+    if (activeTarget === target) hide();
   });
   document.addEventListener('focusin', (ev) => {
     const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
@@ -1097,25 +1115,306 @@ function bindSkillTooltip() {
   });
   document.addEventListener('focusout', (ev) => {
     const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
-    if (target) hide();
+    if (target && activeTarget === target) hide();
   });
   document.addEventListener('touchstart', (ev) => {
-    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
-    if (!target) return;
     clearTimeout(touchTimer);
+    clearTimeout(hideTimer);
+    hideTimer = 0;
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-tip-title]') : null;
+    if (!target) {
+      hide();
+      return;
+    }
     touchTimer = setTimeout(() => show(target), 420);
   }, { passive: true });
   document.addEventListener('touchmove', () => {
     clearTimeout(touchTimer);
+    touchTimer = 0;
   }, { passive: true });
   document.addEventListener('touchend', () => {
     clearTimeout(touchTimer);
-    hideTimer = setTimeout(hide, 1800);
+    touchTimer = 0;
+    if (activeTarget) {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(hide, 1100);
+    }
   }, { passive: true });
   document.addEventListener('touchcancel', () => {
     clearTimeout(touchTimer);
+    touchTimer = 0;
     hide();
   }, { passive: true });
+  window.addEventListener('scroll', hide, { passive: true, capture: true });
+  window.addEventListener('resize', hide, { passive: true });
+}
+
+let hideHeroDetailPopover = () => {};
+
+// 官方风角色详情浮窗：暗金统一视觉；桌面 hover 140ms 防抖，触屏长按 350ms 弹出、松手/点空白关闭。
+// 定位优先 CSS Anchor Positioning（.hero-detail-anchor + position-try-fallbacks），不支持时 JS 回退翻转防出屏。
+function bindHeroDetailPopover() {
+  const pop = $('hero-detail-popover');
+  if (!pop) return;
+  const fineHover = () => Boolean(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+  const anchorSupported = Boolean(window.CSS && CSS.supports && CSS.supports('top', 'anchor(bottom)'));
+  let activeHost = null;
+  let pendingHost = null;
+  let hoverTimer = 0;
+  let touchTimer = 0;
+  let touchStart = null;
+  let longPressed = false;
+  let suppressClickUntil = 0;
+
+  const seatHostFromEvent = (ev) => {
+    if (!ev || !ev.target || !ev.target.closest) return null;
+    if (ev.target.closest('[data-tip-title]')) return null;
+    const host = ev.target.closest('#seats .seat, #selfHero');
+    if (!host || !host.dataset || !host.dataset.seat) return null;
+    return host;
+  };
+
+  const distanceToHuman = (seat) => {
+    const snap = state.snapshot;
+    if (!snap || !Array.isArray(snap.players) || snap.humanSeat < 0) return null;
+    const humanSeat = snap.humanSeat;
+    if (seat === humanSeat) return 0;
+    const me = snap.players[humanSeat];
+    const target = snap.players[seat];
+    if (!me || !target || !me.alive || !target.alive) return null;
+    const n = snap.players.length;
+    let cw = 0;
+    for (let step = 1; step <= n; step += 1) {
+      const s = (humanSeat + step) % n;
+      if (!snap.players[s] || !snap.players[s].alive) continue;
+      if (s === seat) break;
+      cw += 1;
+    }
+    const total = snap.players.filter((p) => p.alive).length;
+    if (total <= 1) return 0;
+    let d = Math.min(cw, total - cw);
+    if ((me.skillIds || []).includes('mashu')) d -= 1;
+    if ((me.equips || []).some((c) => Number(c.category) === 5)) d -= 1;
+    if ((target.equips || []).some((c) => Number(c.category) === 6)) d += 1;
+    return Math.max(1, d);
+  };
+
+  const buildHtml = (host) => {
+    const snap = state.snapshot;
+    const seat = Number(host && host.dataset ? host.dataset.seat : -1);
+    const p = snap && Array.isArray(snap.players) && seat >= 0 ? snap.players[seat] : null;
+    if (!p) return '';
+    const humanSeat = snap.humanSeat;
+    const roleKnown = p.seat === humanSeat || p.roleRevealed || !p.alive || snap.finished;
+    const roleName = roleKnown ? (p.roleName || '未知') : '未知';
+    const kg = KINGDOM_CLASS[p.kingdom] || 'kg-qun';
+    const kingdomName = p.kingdomName || '群';
+    const statuses = [];
+    if (!p.alive) statuses.push({ text: '阵亡', cls: 'danger' });
+    if (p.chained) statuses.push({ text: '横置', cls: 'warn' });
+    if (p.turnedOver) statuses.push({ text: '翻面', cls: 'warn' });
+    if (p.drunk) statuses.push({ text: '酒气', cls: 'warn' });
+    if (!statuses.length) statuses.push({ text: '常态', cls: '' });
+    const dist = distanceToHuman(p.seat);
+    const range = Math.max(1, Number(p.attackRange) || 1);
+    const equips = Array.isArray(p.equips) ? p.equips : [];
+    const judges = Array.isArray(p.judgeZone) ? p.judgeZone : [];
+    const equipText = equips.length
+      ? equips.map((c) => `${c.typeName || '装备'}${c.suitSymbol || ''}${c.rankName || ''}`).join('、')
+      : '无装备';
+    const judgeText = judges.length
+      ? judges.map((c) => `${c.typeName || '判定牌'}${c.suitSymbol || ''}${c.rankName || ''}`).join('、')
+      : '无判定牌';
+    const skills = (p.skillIds || []).map((sid, i) => {
+      const name = (p.skillNames && p.skillNames[i]) || '';
+      const meta = skillMeta(sid, name);
+      return { name: meta.name || name || sid, desc: meta.desc || '暂无规则描述' };
+    });
+    const skillHtml = skills.length
+      ? skills.map((s) => `<div class="hd-skill"><div class="hd-skill-name">【${esc(s.name)}】</div><div class="hd-skill-desc">${esc(s.desc)}</div></div>`).join('')
+      : '<div class="hd-value">无技能</div>';
+    return (
+      `<div class="hd-head">` +
+        `<span class="hd-name">${esc(p.generalName || '未知武将')}</span>` +
+        `<span class="hd-kingdom ${kg}">${esc(kingdomName)}</span>` +
+        `<span class="hd-role">${esc(roleName)}</span>` +
+      `</div>` +
+      `<div class="hd-meta">` +
+        `<span class="hd-pill">势力：${esc(kingdomName)}</span>` +
+        `<span class="hd-pill">体力：${esc(p.hp)}/${esc(p.maxHp)}</span>` +
+        `<span class="hd-pill">攻击范围：${range}</span>` +
+        `<span class="hd-pill">与您距离：${dist === null ? '—' : dist}${p.seat === humanSeat ? '（本人）' : ''}</span>` +
+        statuses.map((s) => `<span class="hd-pill ${s.cls}">${esc(s.text)}</span>`).join('') +
+      `</div>` +
+      `<div class="hd-row"><span class="hd-label">装备</span><span class="hd-value hd-equips">${esc(equipText)}</span></div>` +
+      `<div class="hd-row"><span class="hd-label">判定</span><span class="hd-value hd-judges">${esc(judgeText)}</span></div>` +
+      `<div class="hd-section-title">武将技能</div>` +
+      `<div class="hd-skills">${skillHtml}</div>`
+    );
+  };
+
+  const fallbackPosition = (host) => {
+    if (anchorSupported) return;
+    const r = host.getBoundingClientRect();
+    const pr = pop.getBoundingClientRect();
+    let left = r.right + 12;
+    if (left + pr.width > window.innerWidth - 8) left = r.left - pr.width - 12;
+    left = Math.max(8, Math.min(window.innerWidth - pr.width - 8, left));
+    let top = r.top;
+    if (top + pr.height > window.innerHeight - 8) top = window.innerHeight - pr.height - 8;
+    top = Math.max(8, top);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  };
+
+  const hide = () => {
+    clearTimeout(hoverTimer);
+    hoverTimer = 0;
+    pendingHost = null;
+    if (activeHost) activeHost.classList.remove('hero-detail-anchor');
+    if (touchStart && touchStart.host) touchStart.host.classList.remove('hero-detail-anchor');
+    activeHost = null;
+    pop.classList.add('hidden');
+    pop.setAttribute('aria-hidden', 'true');
+  };
+  hideHeroDetailPopover = hide;
+
+  const show = (host) => {
+    if (!host || !host.isConnected) return;
+    const html = buildHtml(host);
+    if (!html) return;
+    if (activeHost && activeHost !== host) activeHost.classList.remove('hero-detail-anchor');
+    activeHost = host;
+    host.classList.add('hero-detail-anchor');
+    pop.innerHTML = html;
+    pop.style.removeProperty('left');
+    pop.style.removeProperty('top');
+    pop.style.removeProperty('margin-left');
+    pop.classList.remove('hidden');
+    pop.setAttribute('aria-hidden', 'false');
+    fallbackPosition(host);
+    if (anchorSupported) {
+      // CSS Anchor Positioning 优先定位；若浏览器在极端视口仍无法翻转，再以视口边界兜底，保证绝不裁切出屏。
+      const pr = pop.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const hostRect = host.getBoundingClientRect();
+      const overflows = pr.left < 8 || pr.right > vw - 8 || pr.top < 8 || pr.bottom > vh - 8;
+      // flip-inline 已自动翻到左侧，但浏览器会吞掉外侧 margin；补回 12px 呼吸间距，保持紧邻不贴边。
+      const sideGapLeft = hostRect.left - pr.right;
+      const sideGapRight = pr.left - hostRect.right;
+      const tightSide = (sideGapLeft >= 0 && sideGapLeft < 8) || (sideGapRight >= 0 && sideGapRight < 8);
+      if (overflows || tightSide) {
+        const r = hostRect;
+        let left = r.right + 12;
+        if (left + pr.width > vw - 8) left = r.left - pr.width - 12;
+        left = Math.max(8, Math.min(vw - pr.width - 8, left));
+        let top = r.top;
+        if (top + pr.height > vh - 8) top = vh - pr.height - 8;
+        top = Math.max(8, top);
+        pop.style.marginLeft = '0px';
+        pop.style.left = `${Math.round(left)}px`;
+        if (overflows) pop.style.top = `${Math.round(top)}px`;
+      }
+    }
+  };
+
+  document.addEventListener('pointerover', (ev) => {
+    if (!fineHover() || ev.pointerType === 'touch') return;
+    const host = seatHostFromEvent(ev);
+    if (!host) return;
+    if (ev.relatedTarget && host.contains(ev.relatedTarget)) return;
+    if (activeHost === host) return;
+    clearTimeout(hoverTimer);
+    pendingHost = host;
+    hoverTimer = setTimeout(() => {
+      hoverTimer = 0;
+      if (pendingHost === host) show(host);
+    }, 140);
+  });
+
+  document.addEventListener('pointerout', (ev) => {
+    const host = seatHostFromEvent(ev);
+    if (!host) return;
+    if (ev.relatedTarget && host.contains(ev.relatedTarget)) return;
+    if (pendingHost === host) {
+      clearTimeout(hoverTimer);
+      hoverTimer = 0;
+      pendingHost = null;
+    }
+    if (activeHost === host) hide();
+  });
+
+  // 移动端/触屏：长按约 350ms 弹出；阻止系统长按菜单；松手/轻触空白关闭，短按不拦截正常单击选目标。
+  document.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse') {
+      if (fineHover()) {
+        const host = seatHostFromEvent(ev);
+        if (!host && activeHost) hide();
+      }
+      return;
+    }
+    const host = seatHostFromEvent(ev);
+    if (!host) {
+      hide();
+      return;
+    }
+    if (activeHost) hide();
+    touchStart = { x: ev.clientX, y: ev.clientY, host };
+    longPressed = false;
+    clearTimeout(touchTimer);
+    touchTimer = setTimeout(() => {
+      touchTimer = 0;
+      if (!touchStart || touchStart.host !== host) return;
+      longPressed = true;
+      suppressClickUntil = Date.now() + 650;
+      show(host);
+    }, 350);
+  }, { passive: true });
+
+  document.addEventListener('pointermove', (ev) => {
+    if (!touchStart) return;
+    if (Math.hypot((ev.clientX || 0) - touchStart.x, (ev.clientY || 0) - touchStart.y) > 10) {
+      clearTimeout(touchTimer);
+      touchTimer = 0;
+      touchStart = null;
+      longPressed = false;
+      hide();
+    }
+  }, { passive: true });
+
+  const endTouch = () => {
+    clearTimeout(touchTimer);
+    touchTimer = 0;
+    touchStart = null;
+    if (longPressed) {
+      longPressed = false;
+      hide();
+    }
+  };
+  document.addEventListener('pointerup', endTouch, { passive: true });
+  document.addEventListener('pointercancel', () => {
+    clearTimeout(touchTimer);
+    touchTimer = 0;
+    touchStart = null;
+    longPressed = false;
+    hide();
+  }, { passive: true });
+
+  document.addEventListener('contextmenu', (ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest('#seats .seat, #selfHero')) ev.preventDefault();
+  });
+
+  document.addEventListener('click', (ev) => {
+    if (Date.now() < suppressClickUntil && ev.target && ev.target.closest && ev.target.closest('#seats .seat, #selfHero')) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      suppressClickUntil = 0;
+    }
+  }, true);
+
+  window.addEventListener('scroll', hide, { passive: true, capture: true });
+  window.addEventListener('resize', hide, { passive: true });
 }
 
 function mainFrame(ts) {
@@ -1713,7 +2012,9 @@ class SgsCardElement extends HTMLElement {
       if (o.readonly) this.classList.add('readonly');
       this.setAttribute('role', 'button');
       this.tabIndex = 0;
-      this.title = `${card.label || card.typeName} ${card.desc || ''}`;
+      this.removeAttribute('title');
+      this.dataset.tipTitle = card.typeName || card.label || '手牌';
+      this.dataset.tipDesc = [card.label || '', card.desc || ''].filter(Boolean).join('\n');
       this.innerHTML = SgsCardElement.faceHtml(card, { orderIndex: o.orderIndex, lazy: true });
     } else if (variant === 'picker') {
       this.className = `sgs-card card picker-face ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}`;
@@ -1724,7 +2025,9 @@ class SgsCardElement extends HTMLElement {
       this.className = `sgs-card card played-card ${isRed ? 'red' : 'black'}${artUrl ? ' has-art' : ''}${o.kind === 'discard' ? ' discard-card' : ''}`;
       if (CATEGORY_KEYS[card.category]) this.dataset.category = CATEGORY_KEYS[card.category];
       if (card.nature) this.dataset.nature = card.nature;
-      this.title = card.label || card.typeName || '';
+      this.removeAttribute('title');
+      this.dataset.tipTitle = card.typeName || card.label || '牌';
+      this.dataset.tipDesc = [card.label || '', card.desc || ''].filter(Boolean).join('\n');
       this.innerHTML = SgsCardElement.faceHtml(card, { typeHint: o.typeHint, badge: o.badge });
     }
     const art = this.querySelector('.card-art');
@@ -2284,9 +2587,14 @@ function renderStatus() {
   const phaseEl = $('hudPhase');
   if (!deckEl || !roundEl || !actorEl || !phaseEl) return;
 
+  const deckWrap = $('hudDeckWrap');
+  const updateDeckTip = (n) => {
+    if (deckWrap) deckWrap.dataset.tipDesc = `牌堆剩余 ${n} 张`;
+  };
   if (state.replay.active) {
     const rs = state.snapshot;
     deckEl.textContent = String(rs ? rs.deckCount : 0);
+    updateDeckTip(rs ? rs.deckCount : 0);
     roundEl.textContent = `回放 ${state.replay.cursor}/${state.replay.total}`;
     const cur = rs && rs.players ? rs.players[rs.currentPlayer] : null;
     setHudActorText(actorEl, cur ? cur.generalName : '');
@@ -2295,12 +2603,14 @@ function renderStatus() {
   }
   if (!snap) {
     deckEl.textContent = '0';
+    updateDeckTip(0);
     roundEl.textContent = '等待开局';
     setHudActorText(actorEl, '');
     phaseEl.textContent = '';
     return;
   }
   deckEl.textContent = String(snap.deckCount ?? 0);
+  updateDeckTip(snap.deckCount ?? 0);
   if (snap.finished) {
     roundEl.textContent = '对局结束';
     setHudActorText(actorEl, snap.winnerText || '');
@@ -2323,13 +2633,13 @@ class SgsTemplates {
     if (info) {
       return (
         `<button type="button" class="seat-role guess g-${info.cls}" data-guess-seat="${seat}"` +
-        ` title="点击切换身份猜测（当前：${info.full}）" aria-label="身份猜测：${info.full}，点击切换">` +
+        ` data-tip-title="身份猜测" data-tip-desc="点击切换身份猜测（当前：${info.full}）" aria-label="身份猜测：${info.full}，点击切换">` +
         `${info.short}<i class="guess-mark" aria-hidden="true">猜</i></button>`
       );
     }
     return (
       `<button type="button" class="seat-role guess g-unknown" data-guess-seat="${seat}"` +
-      ` title="未知身份 · 点击标记猜测（忠 / 反 / 内）" aria-label="身份未知，点击标记猜测">未知</button>`
+      ` data-tip-title="身份未知" data-tip-desc="点击标记猜测（忠 / 反 / 内）" aria-label="身份未知，点击标记猜测">未知</button>`
     );
   }
 
@@ -2417,23 +2727,12 @@ class SgsTemplates {
       .map((c) => {
         const cat = c.category === 4 ? 'armor' : c.category >= 5 ? 'horse' : 'weapon';
         const label = `${c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
-        return `<span class="equip-chip ${cat}" title="${esc(c.label || label)}">${esc(c.typeName || '')}</span>`;
+        return `<span class="equip-chip ${cat}" data-tip-title="${esc(c.typeName || '装备')}" data-tip-desc="${esc([c.desc || '', c.label || label].filter(Boolean).join('\n'))}">${esc(c.typeName || '')}</span>`;
       })
       .join('');
     const judges = (p.judgeZone || []).map((c) => SgsTemplates.judgeBadgeHtml(c)).join('');
-    const skills = (p.skillNames || [])
-      .map((n, i) => {
-        const sid = (p.skillIds || [])[i] || '';
-        const meta = skillMeta(sid, n);
-        return `<span class="skill-chip" tabindex="0" data-tip-title="${esc(n)}" data-tip-desc="${esc(meta.desc || '')}">${esc(n)}</span>`;
-      })
-      .join('');
     const flags = [];
     if (!p.alive) flags.push('<span class="seat-flag dead-flag">阵亡</span>');
-    const rangeChip =
-      p.alive && Number(p.attackRange) > 1
-        ? `<span class="seat-range" title="攻击范围 ${p.attackRange}">攻 ${p.attackRange}</span>`
-        : '';
 
     return `
       <div class="seat-card">
@@ -2443,19 +2742,18 @@ class SgsTemplates {
         <sgs-pile-badges class="pile-badges" aria-label="武将牌上牌堆"></sgs-pile-badges>
         <div class="seat-head">
           <span class="kingdom ${kg}">${esc(p.kingdomName)}</span>
-          <span class="seat-name" title="${esc(p.generalName)} · ${esc(p.title)}">${esc(p.generalName)}</span>
+          <span class="seat-name">${esc(p.generalName)}</span>
         </div>
         ${SgsTemplates.roleText(p, snap, humanSeat)}
-        <div class="seat-hp ${SgsTemplates.hpStateClass(p.hp, p.maxHp)}">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}</div>
-        ${skills ? `<div class="seat-skills">${skills}</div>` : ''}
+        <div class="seat-hp ${SgsTemplates.hpStateClass(p.hp, p.maxHp)}">${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span></div>
         ${equips ? `<div class="seat-equips">${equips}</div>` : ''}
       </div>
-      <div class="hand-count" title="手牌 ${p.handCount} 张" aria-label="手牌 ${p.handCount} 张">${SgsTemplates.handCountHtml(p.handCount)}</div>
+      <div class="hand-count" aria-label="手牌 ${p.handCount} 张">${SgsTemplates.handCountHtml(p.handCount)}</div>
       ${SgsTemplates.phaseChipHtml(p, snap)}
       ${judges ? `<div class="seat-judge-badges">${judges}</div>` : ''}
       <div class="seat-badges">${flags.join('')}</div>
-      ${p.alive && p.drunk ? '<span class="state-badge state-drunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
-      ${p.turnedOver ? '<span class="state-badge state-flipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>' : ''}
+      ${p.alive && p.drunk ? '<span class="state-badge state-drunk" data-tip-title="酒气" data-tip-desc="本回合下一张【杀】伤害基数+1">酒气</span>' : ''}
+      ${p.turnedOver ? '<span class="state-badge state-flipped" data-tip-title="翻面" data-tip-desc="背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>' : ''}
       <span class="seat-flash" aria-hidden="true"></span>
       <span class="target-check" aria-hidden="true"></span>`;
   }
@@ -2879,8 +3177,18 @@ function seatLayoutMetrics(others) {
   const compact = others >= 5;
   // 角色框宽度上限统一读取 :root --seat-w（桌面 / 横屏 / 竖屏由 CSS 变量下发），
   // JS 仅按可用空间收缩以避免多人或窄屏重叠，不再自行硬编码像素上限。
-  const seatCapVar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--seat-w'));
-  const cssCap = Number.isFinite(seatCapVar) && seatCapVar > 0 ? seatCapVar : (compact ? 124 : 148);
+  // :root --seat-w 在媒体查询里是 clamp() 表达式，getPropertyValue 返回原始 token；
+  // 这里用真实读取该变量的 #selfHero 计算宽度获得浏览器解析后的像素上限（与 #seats 共用同一 CSS 变量）。
+  let cssCap = NaN;
+  const selfProbe = $('selfHero');
+  if (selfProbe) {
+    const resolvedW = parseFloat(getComputedStyle(selfProbe).width);
+    if (Number.isFinite(resolvedW) && resolvedW > 0) cssCap = resolvedW;
+  }
+  if (!Number.isFinite(cssCap) || cssCap <= 0) {
+    const raw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--seat-w'));
+    cssCap = Number.isFinite(raw) && raw > 0 ? raw : (compact ? 124 : 148);
+  }
   const sideCols = (plan.left ? 1 : 0) + (plan.right ? 1 : 0);
   const topCount = Math.max(1, plan.top || 1);
   const topZone = $('seatTop');
@@ -2932,8 +3240,10 @@ function applySeatSizing(others) {
   const table = $('table');
   const topZone = $('seatTop');
   if (!layer || !table) return;
-  // 复位上一轮 JS 写入的内联覆盖，按基础 --table-edge-gap 重新测算
+  // 复位上一轮 JS 写入的内联覆盖，按基础 --table-edge-gap / CSS --seat-w 重新测算，防止窗口放大后被旧值锁死
   table.style.removeProperty('--table-edge-gap');
+  document.documentElement.style.removeProperty('--seat-w');
+  layer.style.removeProperty('--seat-w');
   if (topZone) {
     topZone.style.width = '';
     topZone.style.marginLeft = '';
@@ -2946,8 +3256,15 @@ function applySeatSizing(others) {
     table.style.setProperty('--table-edge-gap', `${m.edgeGap}px`);
     m = seatLayoutMetrics(others) || m;
   }
-  if (m.w > 0) layer.style.setProperty('--seat-w', `${m.w}px`);
-  layer.classList.toggle('compact', others >= 5);
+  if (m.w > 0) {
+    // 写入 :root：牌桌全部 .seat-card、#selfHero、#bottom-dock 避让宽度与 --hero-protrude 共享同一 --seat-w，全桌角色框严格等大。
+    document.documentElement.style.setProperty('--seat-w', `${m.w}px`);
+    layer.style.removeProperty('--seat-w');
+  }
+  const compact = others >= 5;
+  layer.classList.toggle('compact', compact);
+  const selfHeroHost = $('selfHero');
+  if (selfHeroHost) selfHeroHost.classList.toggle('compact', compact);
   if (topZone) {
     // 顶行始终横跨三列（HUD 之下 / 牌桌中轴线居中），JS 只写入精确宽度（避开紧凑 HUD 或精确居中）
     topZone.style.gridColumn = '1 / -1';
@@ -3106,7 +3423,7 @@ class SgsSeatElement extends HTMLElement {
         SgsTemplates.cycleGuess(this._seat);
         return;
       }
-      if (t.closest('.skill-chip, .judge-badge')) return;
+      if (t.closest('.judge-badge')) return;
     }
     onSeatClick(this._seat);
   }
@@ -3218,7 +3535,7 @@ function renderSelfZone() {
     if (zoneEl) zoneEl.classList.remove('equip-has-treasure');
     equipsEl.innerHTML = EQUIP_SLOTS.map(
       (slot) =>
-        `<div class="self-equip empty" data-slot-key="${slot.key}"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span></div>`
+        `<div class="self-equip empty" data-slot-key="${slot.key}"><span class="slot-label">${slot.label}</span><span class="slot-card">—</span>${slot.key === 'weapon' ? '<span class="weapon-range">攻1</span>' : ''}</div>`
     ).join('');
     if (judgeEl) {
       judgeEl.innerHTML = '';
@@ -3235,7 +3552,8 @@ function renderSelfZone() {
   slots.forEach((slot, idx) => {
     const card = equips.find((c) => slot.cats.includes(Number(c.category))) || null;
     const info = card && slot.key === 'weapon' ? weaponSkillInfo(card) : null;
-    const sig = `${card ? card.id : 'empty'}|${info ? `${info.usable ? 'u' : '-'}${info.active ? 'a' : '-'}` : ''}`;
+    // sig 仅标识实体牌与可用性；active 状态通过 class 动态切换，保证节点持久以平滑播放闸进/缩回 transform。
+    const sig = `${card ? card.id : 'empty'}|${info ? (info.usable ? 'u' : '-') : ''}`;
     let entry = equipSlotEls.get(slot.key);
     if (!entry || entry.sig !== sig || entry.isButton !== Boolean(info)) {
       // 槽位内容变化（装备/替换/被弃置）时先移除旧节点，避免残留旧装备的选中态 DOM。
@@ -3243,16 +3561,27 @@ function renderSelfZone() {
       const el = createEquipSlotEl(slot);
       el.dataset.slotKey = slot.key;
       if (info) el.type = 'button';
+      const rangeNow = Math.max(1, Number(p.attackRange) || 1);
+      const weaponRangeHtml = slot.key === 'weapon'
+        ? `<span class="weapon-range" aria-label="攻击范围 ${rangeNow}" data-tip-title="攻击范围" data-tip-desc="武器栏当前攻击范围 ${rangeNow}">攻${rangeNow}</span>`
+        : '';
       if (!card) {
         delete el.dataset.cardId;
+        delete el.dataset.weaponSkill;
+        el.removeAttribute('title');
+        el.removeAttribute('data-tip-title');
+        el.removeAttribute('data-tip-desc');
+        el.removeAttribute('data-tip-state');
+        el.removeAttribute('data-tip-state-locked');
         el.className = 'self-equip empty';
-        el.innerHTML = `<span class="slot-label">${slot.label}</span><span class="slot-card">—</span>`;
+        el.innerHTML = `<span class="slot-label">${slot.label}</span><span class="slot-card">—</span>${weaponRangeHtml}`;
       } else {
         const label = `${card.typeName || ''} ${card.suitSymbol || ''}${card.rankName || ''}`.trim();
         el.dataset.cardId = String(card.id);
         const inner =
           `<span class="slot-label">${slot.label}</span>` +
           `<span class="slot-card">${esc(card.typeName || '')}</span>` +
+          weaponRangeHtml +
           `<span class="slot-meta">${esc(card.suitSymbol || '')}${esc(card.rankName || '')}</span>`;
         if (info) {
           const stateText = info.active
@@ -3267,15 +3596,15 @@ function renderSelfZone() {
           el.setAttribute('data-tip-state', stateText);
           el.setAttribute('data-tip-state-locked', info.usable ? '0' : '1');
           el.setAttribute('aria-pressed', info.active ? 'true' : 'false');
-          el.title = card.label || label;
+          el.removeAttribute('title');
         } else {
           delete el.dataset.weaponSkill;
-          el.removeAttribute('data-tip-title');
-          el.removeAttribute('data-tip-desc');
-          el.removeAttribute('data-tip-state');
+          el.setAttribute('data-tip-title', card.typeName || '装备');
+          el.setAttribute('data-tip-desc', [card.desc || '', label].filter(Boolean).join('\n'));
+          el.setAttribute('data-tip-state', '已装备');
           el.removeAttribute('data-tip-state-locked');
           el.className = `self-equip filled ${slot.key}`;
-          el.title = card.label || label;
+          el.removeAttribute('title');
         }
         el.innerHTML = inner;
       }
@@ -3342,6 +3671,8 @@ function renderSelfHero() {
     if (emptyHand) {
       emptyHand.innerHTML = '';
       emptyHand.removeAttribute('title');
+      emptyHand.removeAttribute('data-tip-title');
+      emptyHand.removeAttribute('data-tip-desc');
       emptyHand.removeAttribute('aria-label');
     }
     const emptyPhase = $('selfPhase');
@@ -3368,7 +3699,7 @@ function renderSelfHero() {
   if ($('selfFlipped')) $('selfFlipped').classList.toggle('hidden', !(p.alive && p.turnedOver));
   if ($('selfPiles')) $('selfPiles').player = p;
   host.classList.remove('human');
-  host.title = `${p.generalName || ''} · ${p.title || ''}`;
+  host.removeAttribute('title');
 
   const kg = KINGDOM_CLASS[p.kingdom] || 'kg-qun';
   const kgEl = $('selfKingdom');
@@ -3383,18 +3714,14 @@ function renderSelfHero() {
   for (let i = 0; i < p.maxHp; i += 1) {
     pips.push(`<span class="pip${i < p.hp ? '' : ' lost'}"></span>`);
   }
-  const rangeChip =
-    p.alive && Number(p.attackRange) > 1
-      ? `<span class="seat-range" title="攻击范围 ${p.attackRange}">攻 ${p.attackRange}</span>`
-      : '';
   const selfHpEl = $('selfHp');
   selfHpEl.className = `seat-hp hero-hp ${SgsTemplates.hpStateClass(p.hp, p.maxHp)}`;
-  selfHpEl.innerHTML = `${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>${rangeChip}`;
+  selfHpEl.innerHTML = `${pips.join('')}<span class="seat-hp-text">${p.hp}/${p.maxHp}</span>`;
   const handEl = $('selfHand');
   if (handEl) {
     handEl.innerHTML = SgsTemplates.handCountHtml(p.handCount);
     const tip = `手牌 ${p.handCount} 张`;
-    handEl.title = tip;
+    handEl.removeAttribute('title');
     handEl.setAttribute('aria-label', tip);
   }
   const phaseEl = $('selfPhase');
@@ -3453,7 +3780,10 @@ function syncSeatTargets() {
       if (sp && sp.alive && sp.chained) el.classList.add('chain-untie');
     }
     if (mark && isSel) mark.textContent = multi ? String(state.selectedTargets.indexOf(seat) + 1) : '✓';
-    if (isHero && canClick) el.setAttribute('aria-label', `我的角色 ${el.title || ''}（可点击选择为目标）`);
+    if (isHero && canClick) {
+      const myName = snap && snap.players && snap.players[seat] ? snap.players[seat].generalName : '';
+      el.setAttribute('aria-label', `我的角色 ${myName}（可点击选择为目标）`);
+    }
   });
 }
 
@@ -3808,7 +4138,7 @@ function applyEquipSlotStates() {
     const el = entry.el;
     const card = entry.card || null;
     if (!card) {
-      el.classList.remove('equip-selectable', 'equip-selected', 'equip-locked', 'hover-suppressed');
+      el.classList.remove('equip-selectable', 'equip-selected', 'equip-locked', 'equip-active-slide', 'active', 'hover-suppressed');
       continue;
     }
     const info = slot.key === 'weapon' ? weaponSkillInfo(card) : null;
@@ -3816,11 +4146,29 @@ function applyEquipSlotStates() {
     const selected = selectable && state.selectedCards.includes(card.id);
     const usableIdleWeapon = Boolean(info && info.usable && ctx && ctx.mode === 'play' && !ctx.armed);
     const activeWeapon = Boolean(info && info.active);
-    const locked = !selectable && !selected && !usableIdleWeapon && !activeWeapon && (selecting || handOnlyPick);
+    // 常态（空闲出牌阶段 / 回合外 / 等待他人行动）装备一律全亮；
+    // 仅在明确限制选牌的请求中（弃牌、纯手牌响应、转化/代价选牌）才将不在合法候选集合内的装备克制降明。
+    const explicitRestriction = Boolean(
+      handOnlyPick ||
+        (ctx && ctx.mode !== 'play') ||
+        (ctx && ctx.mode === 'play' && ctx.armed)
+    );
+    const locked = !selectable && !selected && !usableIdleWeapon && !activeWeapon && explicitRestriction;
     el.classList.toggle('equip-selectable', selectable);
     el.classList.toggle('equip-selected', selected);
     el.classList.toggle('equip-locked', locked);
+    el.classList.toggle('active', activeWeapon);
+    el.classList.toggle('equip-active-slide', Boolean(activeWeapon && slot.key === 'weapon'));
     el.classList.toggle('hover-suppressed', state.suppressedHoverCardId === card.id);
+    if (info) {
+      const stateText = activeWeapon
+        ? '已选中 · 请选择手牌或目标后点击【确认】，再次点击武器槽或【取消】退出'
+        : info.usable
+          ? '可发动 · 点击武器槽发动技能'
+          : '当前不可发动 / 非当前时机';
+      el.dataset.tipState = stateText;
+      el.dataset.tipStateLocked = info.usable ? '0' : '1';
+    }
     if (el.tagName !== 'BUTTON') {
       if (selectable) {
         el.setAttribute('role', 'button');
@@ -4646,15 +4994,18 @@ function buildArrangeTile(spec, item, order, zone) {
     const face = SgsCardElement.picker(c);
     face.appendChild(Object.assign(document.createElement('span'), { className: 'picker-order', textContent: String(order) }));
     tile.appendChild(face);
-    tile.title = `${c.label || c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
+    tile.removeAttribute('title');
+    tile.dataset.tipTitle = c.typeName || c.label || '牌';
+    tile.dataset.tipDesc = [c.label || '', c.desc || ''].filter(Boolean).join('\n');
     tile.setAttribute('aria-label', `${c.typeName || c.label || '牌'}：${zone === 'top' ? '牌堆顶' : '牌堆底'}第 ${order} 张，单击切换区域，左右方向键调整顺序`);
   } else {
     tile.appendChild(makeCardBackEl('span', 'picker-face', item.label));
-    tile.title = item.label;
+    tile.removeAttribute('title');
+    tile.dataset.tipTitle = item.label || '暗置牌';
   }
   const move = document.createElement('span');
   move.className = 'picker-move';
-  move.innerHTML = '<button type="button" class="picker-move-btn" data-dir="-1" aria-label="左移一位" title="左移一位">‹</button><button type="button" class="picker-move-btn" data-dir="1" aria-label="右移一位" title="右移一位">›</button>';
+  move.innerHTML = '<button type="button" class="picker-move-btn" data-dir="-1" aria-label="左移一位" data-tip-title="左移一位">‹</button><button type="button" class="picker-move-btn" data-dir="1" aria-label="右移一位" data-tip-title="右移一位">›</button>';
   move.querySelectorAll('.picker-move-btn').forEach((btn) => {
     btn.addEventListener('pointerdown', (e) => e.stopPropagation());
     btn.addEventListener('click', (e) => {
@@ -4785,10 +5136,13 @@ function renderPicker() {
       const c = item.card;
       const face = SgsCardElement.picker(c);
       tile.appendChild(face);
-      tile.title = `${c.label || c.typeName || ''} ${c.suitSymbol || ''}${c.rankName || ''}`.trim();
+      tile.removeAttribute('title');
+    tile.dataset.tipTitle = c.typeName || c.label || '牌';
+    tile.dataset.tipDesc = [c.label || '', c.desc || ''].filter(Boolean).join('\n');
     } else {
       tile.appendChild(makeCardBackEl('span', 'picker-face', item.label));
-      tile.title = item.label;
+      tile.removeAttribute('title');
+    tile.dataset.tipTitle = item.label || '暗置牌';
     }
     tile.addEventListener('click', () => onPickerTileClick(key));
     cardsEl.appendChild(tile);
@@ -4901,7 +5255,10 @@ function renderActions() {
     b.type = 'button';
     b.className = cls;
     b.textContent = text;
-    if (title) b.title = title;
+    if (title && title !== text) {
+      b.dataset.tipTitle = text;
+      b.dataset.tipDesc = title;
+    }
     b.addEventListener('click', onClick);
     contextEl.appendChild(b);
   };

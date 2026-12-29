@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>三国杀 · 规则引擎</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2316120e'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%23e8c87a'%3E%E6%9D%80%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=20261229-modal-layer">
+<link rel="stylesheet" href="./style.css?v=20261229-visual-unify">
 </head>
 <body>
   <div id="app" class="app">
@@ -41,7 +41,7 @@
                  第 2 行：当前行动武将 + 阶段（武将名超宽时轻量水平跑马灯滚动） -->
             <div class="table-hud" id="tableHud" role="status" aria-live="off">
               <div class="hud-row hud-row-1">
-                <div class="hud-deck" id="hudDeckWrap" title="牌堆剩余">
+                <div class="hud-deck" id="hudDeckWrap" data-tip-title="牌堆" data-tip-desc="牌堆剩余牌数" aria-label="牌堆剩余">
                   <span class="hud-deck-icon" aria-hidden="true"></span>
                   <span class="hud-deck-label">牌堆</span>
                   <strong class="hud-deck-num" id="hudDeck">0</strong>
@@ -164,7 +164,8 @@
         </main>
 
         <footer class="dock" id="dock">
-          <div class="dock-grid" id="dockGrid">
+          <!-- 底栏操作区：左侧 4 栏直出装备区 + 右侧手牌区；右侧为独立 #selfHero 预留 seat-w + dock-gap -->
+          <div class="bottom-dock" id="bottom-dock">
             <!-- 左下：本人判定区（独立悬浮，仅有延时锦囊时显示）+ 装备区（纯 4 行装备槽） -->
             <div class="self-left" id="selfLeft">
               <div class="judge-bar hidden" id="selfJudges" aria-label="我的判定区"></div>
@@ -179,34 +180,34 @@
                 <div class="hand" id="hand"></div>
               </div>
             </section>
-
-            <!-- 右下：本人角色框（立绘 + 身份/势力/血条 + 内嵌技能按钮 + 悬浮手牌角标） -->
-            <section class="hero-self" id="selfHero" aria-label="我的角色">
-              <div class="seat-card hero-card">
-                <img class="seat-art hero-art" id="selfArt" alt="" draggable="false">
-                <div class="seat-scrim hero-scrim" aria-hidden="true"></div>
-                <sgs-chain-overlay class="chain-overlay" id="selfChainOverlay" data-chain-id="self" aria-hidden="true"></sgs-chain-overlay>
-                <sgs-pile-badges class="pile-badges" id="selfPiles" aria-label="武将牌上牌堆"></sgs-pile-badges>
-                <div class="hero-top">
-                  <span class="kingdom" id="selfKingdom"></span>
-                  <span class="seat-name self-name" id="selfName"></span>
-                  <span class="seat-role" id="selfRole"></span>
-                </div>
-                <div class="seat-hp hero-hp" id="selfHp"></div>
-                <div class="self-skills">
-                  <div class="skill-list" id="skillList"></div>
-                </div>
-              </div>
-              <span class="state-badge state-chain hidden" id="selfChain" title="横置：受到属性伤害时将触发连环传导">横置</span>
-              <span class="state-badge state-drunk hidden" id="selfDrunk" title="酒：本回合下一张【杀】伤害基数+1">酒气</span>
-              <span class="state-badge state-flipped hidden" id="selfFlipped" title="翻面：背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>
-              <div class="hand-count hero-hand" id="selfHand" aria-live="off"></div>
-              <div class="seat-phase hero-phase hidden" id="selfPhase" role="status"></div>
-              <div class="self-float-layer" id="selfFloatLayer" aria-hidden="true"></div>
-              <span class="seat-flash" aria-hidden="true"></span>
-              <span class="target-check" aria-hidden="true"></span>
-            </section>
           </div>
+
+          <!-- 独立我方角色框：CSS Anchor 锚定在 #bottom-dock 右侧并底部齐平，高度随统一 --seat-w / --hero-aspect 自然探出 -->
+          <section class="hero-self" id="selfHero" aria-label="我的角色">
+            <div class="seat-card hero-card">
+              <img class="seat-art hero-art" id="selfArt" alt="" draggable="false">
+              <div class="seat-scrim hero-scrim" aria-hidden="true"></div>
+              <sgs-chain-overlay class="chain-overlay" id="selfChainOverlay" data-chain-id="self" aria-hidden="true"></sgs-chain-overlay>
+              <sgs-pile-badges class="pile-badges" id="selfPiles" aria-label="武将牌上牌堆"></sgs-pile-badges>
+              <span class="seat-role" id="selfRole"></span>
+              <div class="hero-top">
+                <span class="kingdom" id="selfKingdom"></span>
+                <span class="seat-name self-name" id="selfName"></span>
+              </div>
+              <div class="seat-hp hero-hp" id="selfHp"></div>
+              <div class="self-skills">
+                <div class="skill-list" id="skillList"></div>
+              </div>
+            </div>
+            <span class="state-badge state-chain hidden" id="selfChain" data-tip-title="横置" data-tip-desc="受到属性伤害时将触发连环传导">横置</span>
+            <span class="state-badge state-drunk hidden" id="selfDrunk" data-tip-title="酒气" data-tip-desc="本回合下一张【杀】伤害基数+1">酒气</span>
+            <span class="state-badge state-flipped hidden" id="selfFlipped" data-tip-title="翻面" data-tip-desc="背面朝上，下次回合开始翻回正面并跳过整个回合">翻面</span>
+            <div class="hand-count hero-hand" id="selfHand" aria-live="off"></div>
+            <div class="seat-phase hero-phase hidden" id="selfPhase" role="status"></div>
+            <div class="self-float-layer" id="selfFloatLayer" aria-hidden="true"></div>
+            <span class="seat-flash" aria-hidden="true"></span>
+            <span class="target-check" aria-hidden="true"></span>
+          </section>
         </footer>
 
         <!-- 牌桌顶层 SVG 特效层：金色直线目标指示线（覆盖牌桌 + 本人角色框，pointer-events: none，不参与布局） -->
@@ -350,7 +351,8 @@
     <!-- 顶层特效动画层：摸牌 / 获得牌 / 弃牌等牌背与实体牌飞行，pointer-events: none，不参与布局 -->
     <div class="fx-layer" id="fxLayer" aria-hidden="true"></div>
     <div class="toast-layer" id="toastLayer" aria-live="assertive"></div>
-    <div class="skill-tooltip" id="skillTooltip" role="tooltip"></div>
+    <div class="hero-detail-popover hidden" id="hero-detail-popover" role="tooltip" aria-hidden="true"></div>
+    <div class="sgs-tooltip" id="sgs-tooltip" role="tooltip" aria-live="polite"></div>
   </div>
 
 <script type="module" src="./app.js?v=20261229-modal-layer"></script>
