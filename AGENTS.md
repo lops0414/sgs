@@ -61,13 +61,43 @@
 
 ---
 
-## 5. 前端渲染与性能规范（`web/`）
+## 5. 前端渲染、性能与代码风格规范（`web/`）
 - **技术选型锁定**：核心 UI 必须使用 **现代 Web DOM**，**严禁**改用 WebGL / WebGPU / PixiJS / Laya 等重型 Canvas 游戏引擎来绘制卡牌与文字（避免中文字体发糊与自适应地狱）。若后期需要战斗粒子特效，仅允许在最顶层叠加 `pointer-events: none` 的透明 `<canvas>` 特效层。
 - **60/120fps 合成层红线**：
   - 卡牌移动、扇形展开、选中上浮、受击震动、技能高光**只允许**动画化 `transform`（`translate3d`/`scale`/`rotate`）和 `opacity`，配合合理的 `will-change`。
   - **严禁**对 `left`、`top`、`width`、`height`、`margin` 做动画，杜绝高频布局重排（Reflow）。
 - **事件消费**：WASM 抛出的 `RenderEvent` 队列必须由前端在 `requestAnimationFrame` 中批量、平滑消费，避免阻塞主线程。
 - **全设备流式布局**：使用 CSS Grid/Flexbox + `100dvh` + `clamp()` 响应式缩放，兼容桌面宽屏、平板、手机竖屏与横屏，无滚动条溢出、无按钮遮挡。
+
+### 5.1 文件组织与架构分层（强制）
+- **单文件前端**：前端逻辑必须保持在 `web/app.js` 单文件内，**禁止**擅自拆成多个 JS 模块/文件；样式集中在 `web/style.css`，页面入口为 `web/index.html`，资源映射为 `web/asset_map.js`。
+- **ES6 class 封装**：核心职责必须用 class 承载，禁止继续堆叠全局 function 面条代码：
+  - 服务类：`GameState`（对局/界面状态与重置方法）、`GameBridge`（WASM JSON 桥接适配）、`SettingsStore`（设置规范化、持久化、表单同步）；
+  - 展示模板类：`SgsTemplates`（身份、判定角标、阶段、体力色阶、手牌数、角色框等纯模板）；
+  - 无状态、可独立测试的数学/布局/动画计算可保留为纯函数工具，但不得把有生命周期或状态的 UI 逻辑写成散落全局函数。
+- **原生 Web Components**：可复用 UI 组件必须用 `class XxxElement extends HTMLElement` + `customElements.define('sgs-xxx', ...)` 封装，当前组件包括：
+  - `<sgs-seat>`（牌桌角色框：模板、立绘降级、状态类、点击委托）；
+  - `<sgs-card>`（手牌/出牌轨道/弃牌/选牌浮层共用牌面，保留键盘可访问性）；
+  - `<sgs-event-feed>`（战报流渲染、条目裁剪、滚动与计数）；
+  - `<sgs-pile-badges>`（田/不屈/化身等牌堆角标与悬停详情）；
+  - `<sgs-chain-overlay>`（横置实体 SVG 锁链与选目标虚影/解除连环预览）。
+- **组件约定**：默认使用 **light DOM** 复用全局设计令牌、样式与既有 DOM 契约；组件通过 `configure()` / 属性 setter / 静态工厂创建，生命周期用 `connectedCallback()`；覆盖层必须 `pointer-events: none`；禁止内联事件属性（`onclick=` 等）与重复绑定持久节点监听器；新增组件必须同步更新 `web/index.html` 与 `ASSET_VERSION` 缓存版本号。
+
+### 5.2 命名、语法与可维护性
+- 类名用 `PascalCase`，自定义元素标签用 `sgs-kebab-case`，方法与变量用 `camelCase`，常量用 `UPPER_SNAKE_CASE`，组件内部字段用 `_camelCase`。
+- 使用 `const` / `let` 与严格相等 `===`，禁止 `var`；JS 使用 2 空格缩进、单引号与分号；HTML 模板优先用模板字符串，动态文本必须经 `esc()` 转义或 `textContent` 写入，禁止拼接未转义的引擎/用户文本。
+- 所有 WASM 调用必须经 `GameBridge` 的语义方法（`initGame` / `submit` / `snapshot` / `pending` / `events` / `beginReplay` 等），禁止在业务代码里直接调用底层 `*Json` 原始接口；状态重置优先调用 `GameState` 方法。
+- 除 `?laneDebug=1` 门控的 `window.__sgsLane` 自动化钩子外，禁止新增全局变量/全局函数；禁止引入前端框架、打包器或第三方运行时依赖。
+
+### 5.3 CSS 与视觉风格
+- 延续暗墨金古风设计令牌（`--gold-bright`、`--ink`、`--shadow-md` 等），类名使用语义化 kebab-case；优先复用现有组件类，不重复造样式。
+- 动态几何只通过 CSS 自定义属性（如 `--tx`、`--ty`、`--card-w`）或 `transform` 驱动；禁止用 JS 逐帧写 `left/top/width/height` 做动画。
+- **严禁对卡牌插画使用 `hue-rotate` / `sepia` / `saturate` 等染色滤镜**；属性杀必须加载独立原图，所有手牌共用宣纸羽化遮罩 + `mix-blend-mode: multiply` 质感。
+- 交互控件必须有可见焦点/悬停反馈与 ARIA 语义（如手牌 `role="button"`、`aria-pressed`、键盘 Enter/Space 可操作）；覆盖层与装饰 SVG 必须 `aria-hidden="true"` 且不拦截点击。
+
+### 5.4 前端验收（每次改动必跑）
+- 修改 `web/` 后必须跑通：组件化验收、铁索/属性杀回归、扩展包回归、军争回归，确保零控制台错误、零资源 404；若改动 C++/桥接层，同步重建 WASM 并跑 Native `--selftest`。
+- 保留既有测试依赖的 DOM 选择器/类名/ID 契约；确需调整时同步更新验收脚本，不得通过删断言掩盖回归。
 
 ---
 
